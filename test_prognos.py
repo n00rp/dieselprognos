@@ -1,90 +1,171 @@
+import json
+from datetime import date
+
 import numpy as np
 import pandas as pd
+
 import prognos
 
 
-def test_parse_preem():
-    def sheet(rows):
-        return pd.DataFrame([["Titel", None, None], ["Info", None, None],
-                             ["Datum", "95 oktan", "Diesel"], *rows])
+# ---------- Task 1: data ----------
+
+def _sheet(header, rows):
+    return pd.DataFrame([["Titel", *[None] * (len(header) - 1)], ["Info", *[None] * (len(header) - 1)],
+                         header, *rows])
+
+
+def test_parse_preem_series():
     sheets = {
-        "2026": sheet([[pd.Timestamp("2026-01-02"), 15.0, 16.39],
-                       [pd.Timestamp("2026-01-03"), np.nan, np.nan],
-                       ["Snitt- dec", 15.0, 16.3]]),
-        "2025": sheet([[pd.Timestamp("2025-12-31"), 14.8, 16.24]]),
+        "2026": _sheet(["Datum", "95 oktan", "98 oktan", "Diesel", "HVO100 "],
+                       [[pd.Timestamp("2026-01-02"), 15.0, 16.0, 16.39, 24.39],
+                        [pd.Timestamp("2026-01-03"), np.nan, np.nan, np.nan, np.nan],
+                        ["Snitt- dec", 1, 1, 1, 1]]),
+        "2019": _sheet(["Datum", "95 oktan", "Diesel"],  # äldre blad utan HVO/98
+                       [[pd.Timestamp("2019-12-31"), 14.8, 16.24]]),
     }
-    s = prognos.parse_preem(sheets)
-    assert isinstance(s.index, pd.DatetimeIndex)
-    assert s.index.is_monotonic_increasing
-    assert list(s.values) == [16.24, 16.39]
+    df = prognos.parse_preem(sheets)
+    assert list(df.columns) == prognos.SERIES
+    assert df.index.is_monotonic_increasing
+    assert list(df["Diesel"]) == [16.24, 16.39]
+    assert np.isnan(df.loc["2019-12-31", "HVO100"])
+    assert df.loc["2026-01-02", "HVO100"] == 24.39
 
 
-def _synthetic(days=6 * 365):
-    rng = np.random.default_rng(0)
-    idx = pd.date_range("2015-01-01", periods=days, freq="D")
-    market = pd.Series(8 + np.cumsum(rng.normal(0, 0.05, days)), idx)  # SEK/l
-    usdsek = pd.Series(10.0, idx)
-    ulsd = market * prognos.LITERS_PER_GALLON / usdsek  # USD/gallon
-    preem = 1.25 * market.shift(7).bfill() + 5
-    return preem, ulsd, usdsek
+ROW = ('<span>{name}</span></td><td><span class="x">Pris</span><span>{price}</span></td>'
+       '<td><span class="x">Gäller fr.om</span><span>{d}</span></td>')
 
 
-def test_backtest_learns_lag():
-    m = prognos.metrics(prognos.backtest(prognos.build_weekly(*_synthetic())))
-    assert m["hit_rate"] > 0.8
-    assert m["mae"] < m["naive_mae"] * 0.5
+def test_parse_page():
+    html = (ROW.format(name="Preem Evolution Diesel", price="20,64 kr/l", d="2026-11-27")
+            + ROW.format(name="Preem Evolution Bensin 95", price="15,19 kr/l", d="2026-11-27")
+            + ROW.format(name="Preem Evolution Diesel", price="21,32 kr/l", d="2026-11-23")  # truckkort, ignoreras
+            + ROW.format(name="ACP Diesel utan RME", price="16 170 kr/m3", d="2026-11-23")
+            + ROW.format(name="Bensin 95", price="11 793  kr/m3", d="2026-11-23"))
+    daily, bulk = prognos.parse_page(html)
+    assert daily["Diesel"] == (pd.Timestamp("2026-11-27"), 20.64)
+    assert daily["95 oktan"] == (pd.Timestamp("2026-11-27"), 15.19)
+    assert bulk["ACP Diesel utan RME"] == (pd.Timestamp("2026-11-23"), 16170.0)
+    assert bulk["Bensin 95"] == (pd.Timestamp("2026-11-23"), 11793.0)
+    assert prognos.parse_page("<html>ny layout</html>") == ({}, {})
 
 
-def test_build_weekly_no_nan_features():
-    preem, ulsd, usdsek = _synthetic()
-    ulsd = ulsd[np.arange(len(ulsd)) % 5 != 0]
-    df = prognos.build_weekly(preem, ulsd, usdsek)
-    assert not df[prognos.FEATURES].iloc[26:].isna().any().any()
+def test_remove_tax_jump():
+    idx = pd.date_range("2026-06-28", periods=5)
+    df = pd.DataFrame({s: [20, 20, 20, 17, 17] for s in prognos.SERIES}, index=idx, dtype=float)
+    out = prognos.remove_tax_jumps(df)
+    assert (out == 20).all().all()
 
 
-def test_live_row_anchored_on_last_preem_date():
-    preem, ulsd, usdsek = _synthetic()
-    preem = preem[:-5]  # Preem-filen ligger efter marknaden
-    df = prognos.build_weekly(preem, ulsd, usdsek)
-    assert df.index[-1] == preem.index[-1]
-    assert df["preem"].iloc[-1] == preem.iloc[-1]
-    expected_market = ulsd[preem.index[-1]] * usdsek[preem.index[-1]] / prognos.LITERS_PER_GALLON
-    assert abs(df["market"].iloc[-1] - expected_market) < 1e-9
+def test_load_company_prices_missing(tmp_path):
+    assert prognos.load_company_prices(tmp_path / "saknas.csv").empty
 
 
-def test_parse_current_price_takes_first_kr_per_litre_row():
-    row = ('<span>Preem Evolution Diesel</span></td><td><span class="x">Pris inkl. moms</span>'
-           '<span>{p}</span></td><td><span class="x">Gäller fr.om</span><span>{d}</span></td>')
-    html = row.format(p="21,59 kr/l", d="2026-11-12") + row.format(p="22,23 kr/l", d="2026-11-09")
-    assert prognos.parse_current_price(html) == (pd.Timestamp("2026-11-12"), 21.59)
-    assert prognos.parse_current_price("<html>ny layout</html>") is None
+def test_load_company_prices(tmp_path):
+    p = tmp_path / "f.csv"
+    p.write_text("vecka_fran,Diesel B0,HVO100\n2026-07-06,8300,\n2026-07-13,8350,21000\n", encoding="utf-8")
+    df = prognos.load_company_prices(p)
+    assert list(df.index) == [pd.Timestamp("2026-07-06"), pd.Timestamp("2026-07-13")]
+    assert df.loc["2026-07-13", "Diesel B0"] == 8350
+    assert np.isnan(df.loc["2026-07-06", "HVO100"])
 
 
-def test_short_term_learns_catch_up():
-    df = prognos.build_daily(*_synthetic())
-    bt = prognos.backtest(df, window=365, features=prognos.DAILY_FEATURES,
-                           skip=prognos.SHORT_H - 1)
-    m = prognos.metrics(bt)
-    assert m["hit_rate"] > 0.8
-    assert m["mae"] < m["naive_mae"] * 0.5
-    assert df.index[-1] == _synthetic()[0].index[-1]  # sista raden = senaste kända Preem-dag
+def test_append_bulk_dedupes(tmp_path):
+    p = tmp_path / "bulk.csv"
+    bulk = {"ACP Diesel utan RME": (pd.Timestamp("2026-11-23"), 16170.0)}
+    prognos.append_bulk(bulk, p)
+    prognos.append_bulk(bulk, p)
+    assert len(pd.read_csv(p)) == 1
 
 
 def test_render_report_injects_data():
-    import json
-    ctx = {"price": 21.59, "price_date": "2026-11-12", "history": [["2026-11-12", 21.59]]}
+    ctx = {"x": 1, "s": "</script><script>"}
     html = prognos.render_report(ctx)
-    assert "__DATA__" not in html
+    assert "__DATA__" not in html and "</script><script>" not in html
     blob = html.split("const D = ", 1)[1].split(";\n", 1)[0]
-    assert json.loads(blob) == ctx
-    assert "</script><script>" not in prognos.render_report({"x": "</script><script>"})
+    assert json.loads(blob.replace("<\\/", "</")) == ctx
 
 
-def test_band_uses_recent_errors_and_reports_coverage():
-    idx = pd.date_range("2020-01-01", periods=200, freq="W")
+# ---------- Task 2: nowcast, kalibrering, spann ----------
+
+def _walk(years=10, seed=0):
+    rng = np.random.default_rng(seed)
+    idx = pd.date_range("2012-01-01", periods=365 * years, freq="D")
+    return pd.Series(18 + np.cumsum(rng.normal(0, 0.08, len(idx))), idx)
+
+
+def test_next_friday():
+    assert prognos.next_friday(date(2026, 11, 28)) == pd.Timestamp("2026-12-04")
+    assert prognos.next_friday(date(2026, 12, 4)) == pd.Timestamp("2026-12-11")
+    assert prognos.next_friday(date(2026, 12, 1)) == pd.Timestamp("2026-12-04")
+
+
+def test_period_list_days_k1():
+    days = prognos.period_list_days(pd.Timestamp("2026-12-04"), k=1)
+    assert days == list(pd.to_datetime(["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"]))
+
+
+def test_period_mean_fills_unknown():
+    F = pd.Timestamp("2026-12-04")
+    const = pd.Series(20.0, pd.date_range("2026-11-01", "2026-12-10"))
+    assert prognos.period_mean(const, F, asof=F) == (16000.0, 5)
+    s = const.copy()
+    s[s.index >= "2026-12-01"] = 21.0
+    mean, known = prognos.period_mean(s, F, asof=pd.Timestamp("2026-12-01"))
+    assert known == 2
+    assert abs(mean - (16000 + 16800 * 4) / 5) < 1e-9
+
+
+def _company_from(series, k, beta, weeks):
+    fridays = [pd.Timestamp("2021-01-08") + pd.Timedelta(weeks=i) for i in range(weeks)]
+    rows, price = {}, 8000.0
+    for F in fridays:
+        cur, _ = prognos.period_mean(series, F, asof=F + pd.Timedelta(days=7), k=k)
+        prev, _ = prognos.period_mean(series, F - pd.Timedelta(days=7), asof=F + pd.Timedelta(days=7), k=k)
+        price += beta * (cur - prev)
+        rows[F + pd.Timedelta(days=3)] = price
+    return pd.DataFrame({"Diesel B0": rows})
+
+
+def test_calibrate_recovers_beta_and_k():
+    s = _walk()
+    daily = pd.DataFrame({"Diesel": s})
+    cal = prognos.calibrate(daily, _company_from(s, k=2, beta=2.0, weeks=20), "Diesel B0")
+    assert cal["k"] == 2 and abs(cal["beta"] - 2.0) < 0.01 and cal["n"] == 19
+    few = prognos.calibrate(daily, _company_from(s, k=2, beta=2.0, weeks=5), "Diesel B0")
+    assert (few["beta"], few["k"], few["resid_lo"], few["resid_hi"]) == (1.0, 1, 0.0, 0.0)
+    assert prognos.calibrate(daily, pd.DataFrame(), "Diesel B0")["n"] == 0
+
+
+def test_band_narrows():
+    band = prognos.simulate_band(_walk(), k=1, beta=1.0)
+    width = {n: hi - lo for n, (lo, hi) in band.items()}
+    assert width[5] < 1e-9 < width[0]
+    assert width[0] > width[3]
+
+
+def test_combine():
+    assert prognos.combine(-30, 40, -40, 30) == (-50.0, 50.0)
+
+
+# ---------- Task 3: träffsäkerhet ----------
+
+def test_backtest_company_shapes():
+    s = _walk()
+    daily = pd.DataFrame({"Diesel": s})
+    company = _company_from(s, k=1, beta=1.0, weeks=20)
+    cal = prognos.calibrate(daily, company, "Diesel B0")
+    bt = prognos.backtest_company(daily, company, "Diesel B0", cal)
+    assert list(bt.columns) == ["actual", "tis", "tor"] and len(bt) == 19
+    err = bt[["tis", "tor"]].sub(bt["actual"], axis=0).abs().mean()
+    assert err["tor"] <= err["tis"]
+    assert prognos.backtest_company(daily, pd.DataFrame(), "Diesel B0", cal).empty
+
+
+def test_band_uses_last_year_by_default():
     rng = np.random.default_rng(1)
-    err = np.r_[rng.normal(0, 1.0, 100), rng.normal(0, 0.1, 100)]  # lugnare på slutet
-    bt = pd.DataFrame({"pred": 0.0, "y": err}, index=idx)
-    m = prognos.metrics(bt, band_n=52)
-    assert -0.3 < m["band_lo"] < 0 < m["band_hi"] < 0.3
-    assert 0.5 < m["coverage"] <= 1
+    idx = pd.date_range("2015-01-01", periods=365 * 8, freq="D")
+    steps = np.r_[rng.normal(0, 0.01, 365 * 7), rng.normal(0, 0.3, 365)]  # lugnt länge, oroligt sista året
+    s = pd.Series(18 + np.cumsum(steps), idx)
+    lo, hi = prognos.simulate_band(s, k=1)[0]
+    lo_all, hi_all = prognos.simulate_band(s, k=1, since="2009-01-01")[0]
+    assert hi - lo > 2 * (hi_all - lo_all)

@@ -1,5 +1,8 @@
-"""Prognos för Preems listpris på diesel (företagskort, kr/l inkl moms):
-kort sikt (om några dagar) och snittpris kommande 7 dagar.
+"""Daglig indikation av Preems nästa veckopris (fredagsbesked) per produkt.
+
+Preems veckopris bygger på snittet av Rotterdamnoteringar fre–tors veckan före. Noteringarna är inte
+öppna, men Preems dagliga listpris följer samma marknad med ungefär en dags fördröjning. Snittet av
+listpriset över noteringsdagarna ger därför en indikation på nästa fredagsbesked.
 
 Kör: python prognos.py [--preem lokal_fil.xls]   → output/rapport.html
 """
@@ -12,7 +15,7 @@ import time
 import urllib.error
 import urllib.request
 import warnings
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -20,12 +23,36 @@ import pandas as pd
 
 PREEM_PAGE = "https://www.preem.se/foretag/listpriser/"
 PREEM_XLS_RE = r"https://www\.datocms-assets\.com/[^\"']*prishistorik-listpriser[^\"']*\.xls"
-ULSD_URL = "https://www.eia.gov/dnav/pet/hist_xls/EER_EPD2DXL0_PF4_Y35NY_DPGd.xls"
-USDSEK_URL = "https://api.riksbank.se/swea/v1/Observations/SEKUSDPMI/2008-09-01/{today}"
-LITERS_PER_GALLON = 3.785411784
 HERE = Path(__file__).resolve().parent
 TEMPLATE = HERE / "rapport_mall.html"
 OUTPUT = HERE / "output"
+DATA = HERE / "data"
+COMPANY_FILE = DATA / "fredagspriser.csv"
+BULK_FILE = DATA / "preem_bulk.csv"
+
+SERIES = ["Diesel", "HVO100", "95 oktan", "98 oktan"]
+PRODUCTS = {  # produkt → daglig serie som följer samma notering
+    "Diesel B0": "Diesel",
+    "Diesel B7": "Diesel",  # ponytail: RME-andelen (7 %) ignoreras; egen serie om B7 avviker i träffsäkerheten
+    "Diesel B0 färgad": "Diesel",
+    "Eldningsolja E10": "Diesel",
+    "Eldningsolja E32": "Diesel",
+    "HVO100": "HVO100",
+    "Bensin 95": "95 oktan",
+    "Bensin 98": "98 oktan",
+}
+BULK_FOR = {  # produkt → rad i Preems bulkprislista (kr/m³) på webben
+    "Diesel B0": "ACP Diesel utan RME",
+    "Diesel B7": "ACP Diesel utan RME",
+    "Diesel B0 färgad": "Diesel MK1 färgad",
+    "Eldningsolja E10": "Eldningsolja E10",
+    "Eldningsolja E32": "Eldningsolja E32",
+    "HVO100": "HVO100",
+    "Bensin 95": "Bensin 95",
+    "Bensin 98": "Bensin 98",
+}
+DAILY_ON_PAGE = {"Preem Evolution Diesel": "Diesel", "Preem Evolution Bensin 95": "95 oktan", "Bensin 98": "98 oktan"}
+VAT = 1.25
 
 
 def _get(url, tries=4):
@@ -35,27 +62,49 @@ def _get(url, tries=4):
             with urllib.request.urlopen(req, timeout=60) as r:
                 return r.read()
         except urllib.error.HTTPError as e:
-            if e.code != 429 or attempt == tries - 1:  # Riksbanken begränsar antal anrop per minut
+            if e.code != 429 or attempt == tries - 1:
                 raise
             time.sleep(20 * (attempt + 1))
 
 
 def parse_preem(sheets):
-    """Ett blad per år; rubrikrad börjar med 'Datum'. Returnerar daglig Diesel-serie."""
+    """Ett blad per år; rubrikrad börjar med 'Datum'. Returnerar dagliga priser (kr/l) för SERIES."""
     parts = []
     for df in sheets.values():
         hdr = df.index[df[0].astype(str).str.startswith("Datum")][0]
         cols = [str(c).strip() for c in df.loc[hdr]]
-        body = df.loc[hdr + 1:, [0, cols.index("Diesel")]]
-        body.columns = ["date", "price"]
-        body["date"] = pd.to_datetime(body["date"], errors="coerce")  # 'Snitt-'-rader → NaT
-        body["price"] = pd.to_numeric(body["price"], errors="coerce")  # framtida tomma → NaN
-        parts.append(body.dropna())
-    s = pd.concat(parts).set_index("date")["price"].sort_index()
-    return s[~s.index.duplicated(keep="last")].astype(float)
+        body = df.loc[hdr + 1:].copy()
+        body.columns = cols
+        body.index = pd.to_datetime(body["Datum"], errors="coerce")  # 'Snitt-'-rader → NaT
+        body = body[body.index.notna()].reindex(columns=SERIES).apply(pd.to_numeric, errors="coerce")
+        parts.append(body.dropna(how="all"))  # framtida tomma rader bort
+    df = pd.concat(parts).sort_index()
+    return df[~df.index.duplicated(keep="last")].astype(float).rename_axis(None)
+
+
+def _num(s):
+    return float(re.sub(r"\s", "", s).replace(",", "."))
+
+
+def parse_page(html):
+    """Preems listprissida → (dagliga företagskortspriser kr/l, bulkpriser kr/m³), båda {namn: (datum, pris)}.
+    Första förekomsten av varje namn vinner (företagskortstabellen kommer först)."""
+    daily, bulk = {}, {}
+    rows = re.findall(r"<span>([^<]{2,60})</span></td><td[^>]*><span[^>]*>[^<]*</span><span>([^<]+)</span></td>"
+                      r"<td[^>]*><span[^>]*>[^<]*</span><span>(\d{4}-\d\d-\d\d)</span>", html)
+    bulk_names = set(BULK_FOR.values())
+    for name, price, d in rows:
+        name = name.strip()
+        if price.endswith("kr/l") and name in DAILY_ON_PAGE:
+            daily.setdefault(DAILY_ON_PAGE[name], (pd.Timestamp(d), _num(price[:-4])))
+        elif price.endswith("kr/m3") and name in bulk_names:
+            bulk.setdefault(name, (pd.Timestamp(d), _num(price[:-5])))
+    return daily, bulk
 
 
 def fetch_preem(path=None):
+    """Dagliga priser (xls + sidans dagspris) och bulkpriser från sidan."""
+    daily_now, bulk = {}, {}
     if path is None:
         html = _get(PREEM_PAGE).decode("utf-8", "replace")
         m = re.search(PREEM_XLS_RE, html)
@@ -63,129 +112,192 @@ def fetch_preem(path=None):
             raise SystemExit(f"Hittade ingen prishistorik-länk på {PREEM_PAGE}. "
                              "Ladda ner filen manuellt och kör med --preem fil.xls")
         path = io.BytesIO(_get(m.group(0)))
-        current = parse_current_price(html)
-    else:
-        current = None
-    s = parse_preem(pd.read_excel(path, sheet_name=None, header=None))
-    # Excel-filen släpar några dagar; sidans aktuella pris gör sista punkten färsk.
-    # ponytail: dagar mellan filens slut och sidans datum fylls med filens sista pris; okända mellanliggande ändringar missas
-    if current and current[0] > s.index.max():
-        s.loc[current[0]] = current[1]
-    return s
+        daily_now, bulk = parse_page(html)
+        if not daily_now:
+            print("Varning: kunde inte läsa dagens priser från Preems sida – använder bara prishistoriken.")
+    df = parse_preem(pd.read_excel(path, sheet_name=None, header=None))
+    for series, (d, price) in daily_now.items():
+        if d not in df.index or np.isnan(df.loc[d, series]):
+            df.loc[d, series] = price
+    return df.sort_index(), bulk
 
 
-def parse_current_price(html):
-    """Första kr/l-raden för Preem Evolution Diesel (företagskort) → (datum, pris) eller None."""
-    m = re.search(r"Preem Evolution Diesel</span>.*?<span>(\d+,\d+) kr/l</span>"
-                  r".*?<span>(\d{4}-\d{2}-\d{2})</span>", html, re.S)
-    return (pd.Timestamp(m.group(2)), float(m.group(1).replace(",", "."))) if m else None
+def remove_tax_jumps(daily, dates=None):
+    """Tar bort prishoppet på skattedatum (standard: varje 1 jan och 1 jul) så att perioder kan jämföras.
+    Avtalspriset är exklusive skatt; listpriset inkluderar skatt."""
+    # ponytail: dagens marknadsrörelse på skattedatumet rensas också bort (±~0,1 kr/l); explicit skattetabell om det syns
+    out = daily.copy()
+    if dates is None:
+        years = range(daily.index.min().year, daily.index.max().year + 1)
+        dates = [pd.Timestamp(y, m, 1) for y in years for m in (1, 7)]
+    for d in dates:
+        prev = out.loc[:d - pd.Timedelta(days=1)].ffill().iloc[-1:] if (out.index < d).any() else None
+        if prev is None or d not in out.index:
+            continue
+        jump = (out.loc[d] - prev.iloc[0]).fillna(0)
+        out.loc[out.index >= d] -= jump
+    return out
 
 
-def fetch_ulsd():
-    df = pd.read_excel(io.BytesIO(_get(ULSD_URL)), sheet_name="Data 1", header=None, skiprows=3)
-    df[0] = pd.to_datetime(df[0], errors="coerce")
-    return df.dropna().set_index(0)[1].astype(float).sort_index()
+def load_company_prices(path=None):
+    """Företagets fredagspriser (kr/m³): index = vecka_fran (måndag), en kolumn per produkt."""
+    path = Path(path or COMPANY_FILE)
+    if not path.exists():
+        return pd.DataFrame()
+    df = pd.read_csv(path, parse_dates=["vecka_fran"]).set_index("vecka_fran").sort_index()
+    return df.apply(pd.to_numeric, errors="coerce")
 
 
-def fetch_usdsek():
-    rows = json.loads(_get(USDSEK_URL.format(today=date.today().isoformat())))
-    return pd.Series({pd.Timestamp(r["date"]): float(r["value"]) for r in rows}).sort_index()
+def append_bulk(bulk, path=None):
+    """Sparar Preems bulkpriser så att egen historik byggs upp."""
+    if not bulk:
+        return
+    path = Path(path or BULK_FILE)
+    new = pd.DataFrame([(d.date().isoformat(), name, p) for name, (d, p) in bulk.items()],
+                       columns=["datum", "rad", "kr_m3"])
+    if path.exists():
+        new = pd.concat([pd.read_csv(path), new])
+    path.parent.mkdir(exist_ok=True)
+    new.drop_duplicates(["datum", "rad"], keep="last").sort_values(["datum", "rad"]).to_csv(path, index=False)
 
 
-FEATURES = ["d0", "d1", "d2", "wavg", "gap"]
-DEADBAND = 0.05  # kr/l, mindre än så räknas som oförändrat
-VAT = 1.25
+def render_report(ctx):
+    """Fyller mallen med data som JSON. '</' escapas så att text aldrig kan stänga <script>."""
+    blob = json.dumps(ctx, ensure_ascii=False).replace("</", "<\\/")
+    return TEMPLATE.read_text(encoding="utf-8").replace("__DATA__", blob, 1)
 
 
-def build_weekly(preem, ulsd, usdsek):
-    """Veckorader som slutar på Preems senaste kända veckodag, så att sista raden är
-    en hel vecka med samma datum för pris och marknad. y = snitt Preem-pris kommande
-    7 dagar − pris nu."""
-    end = preem.index.max()
-    rule = "W-" + ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"][end.weekday()]
-    days = pd.date_range(min(s.index.min() for s in (preem, ulsd, usdsek)), end, freq="D")
-    p = preem.reindex(days).ffill()  # listpris gäller tills det ändras; days slutar på sista kända pris
-    market = (ulsd.reindex(days).ffill() * usdsek.reindex(days).ffill() / LITERS_PER_GALLON)
-    wk = pd.DataFrame({"preem": p.resample(rule).last(), "market": market.resample(rule).last()})
-    nxt = p.resample(rule).agg(["mean", "count"]).shift(-1)
-    wk["y"] = nxt["mean"].where(nxt["count"] == 7) - wk["preem"]
-    wk["d0"] = wk["market"].diff()
-    wk["d1"], wk["d2"] = wk["d0"].shift(1), wk["d0"].shift(2)
-    wk["wavg"] = market.resample(rule).mean() - wk["market"]  # rörelsen inom veckan
-    gap = wk["preem"] / VAT - wk["market"]
-    # ponytail: rullande medel tar hand om skatteskiften grovt; explicita skattedummies om backtesten visar bias efter ändringar
-    wk["gap"] = gap - gap.rolling(26).mean()
-    return wk.dropna(subset=["preem", "market"])
+# ---------- Noteringsperiod och indikation ----------
+
+BAND_Q = 0.075  # 7,5/92,5 %-kvantiler gav ~80 % träff i tidigare kalibrering
+MIN_WEEKS = 8   # färre veckopar än så → standardvärden i stället för kalibrering
+WEEK = pd.Timedelta(days=7)
 
 
-SHORT_H = 3  # dagar; där kortsiktssignalen var starkast i test mot historiken
-DAILY_FEATURES = [f"m{k}" for k in range(7)]
+def next_friday(today):
+    """Nästa fredagsbesked: första fredag efter idag (på fredagen är dagens besked redan känt)."""
+    today = pd.Timestamp(today).normalize()
+    return today + pd.Timedelta(days=(4 - today.weekday()) % 7 or 7)
 
 
-def build_daily(preem, ulsd, usdsek, h=SHORT_H):
-    """Dagsrader till Preems senaste kända dag. Features: marknadens dagsförändring
-    (kr/l inkl moms) de senaste 7 dagarna. y = Preem-pris om h dagar − pris nu."""
-    days = pd.date_range(preem.index.min(), preem.index.max(), freq="D")
-    p = preem.reindex(days).ffill()
-    move = (ulsd.reindex(days).ffill() * usdsek.reindex(days).ffill() / LITERS_PER_GALLON).diff() * VAT
-    df = pd.DataFrame({f"m{k}": move.shift(k) for k in range(7)})
-    df["y"] = p.shift(-h) - p
-    return df
+def period_list_days(friday, k=1):
+    """Noteringar fre, mån–tors före beskedet → listpriset k vardagar senare."""
+    quotes = [friday - pd.Timedelta(days=d) for d in (7, 4, 3, 2, 1)]
+    return [q + pd.offsets.BDay(k) if k else q for q in quotes]
 
 
-def _X(df, features):
-    return np.column_stack([np.ones(len(df)), df[features].to_numpy()])
+def period_mean(series, friday, asof, k=1):
+    """Snitt av listpris över periodens listdagar i kr/m³ utan moms, och antal kända dagar.
+    Dagar efter asof (eller efter seriens sista värde) fylls med senast kända värde."""
+    s = series.dropna()
+    cutoff = min(pd.Timestamp(asof), s.index.max())
+    days = period_list_days(friday, k)
+    vals = [s.asof(min(d, cutoff)) for d in days]
+    return float(np.mean(vals)) / VAT * 1000, sum(d <= cutoff for d in days)
 
 
-def fit(df, features=FEATURES):
-    return np.linalg.lstsq(_X(df, features), df["y"].to_numpy(), rcond=None)[0]
+def nowcast(series, friday, asof, k=1, beta=1.0):
+    """Väntad förändring (kr/m³) i fredagsbeskedet `friday` mot förra veckans besked, och antal kända dagar."""
+    cur, known = period_mean(series, friday, asof, k)
+    prev, _ = period_mean(series, friday - WEEK, asof, k)
+    return beta * (cur - prev), known
 
 
-def predict(coef, df, features=FEATURES):
-    return _X(df, features) @ coef
+def _company_pairs(company, product):
+    """(fredag, verklig förändring) för på varandra följande veckor där båda priserna finns."""
+    if company.empty or product not in company:
+        return []
+    s = company[product].dropna()
+    return [(v - pd.Timedelta(days=3), s[v] - s[v - WEEK]) for v in s.index if v - WEEK in s.index]
 
 
-def backtest(df, window=156, features=FEATURES, skip=0):
-    """Rullande: rad i prediceras av en modell tränad på window rader före. skip = antal
-    rader närmast före vars y ännu inte var känt vid rad i (h−1 för h-dagarsprognos)."""
-    df = df.dropna(subset=features + ["y"])
-    gap = skip
-    out = []
-    for i in range(window + gap, len(df)):
-        coef = fit(df.iloc[i - window - gap:i - gap], features)
-        out.append((df.index[i], df["y"].iloc[i], predict(coef, df.iloc[[i]], features)[0]))
-    return pd.DataFrame(out, columns=["week", "y", "pred"]).set_index("week")
+def calibrate(daily, company, product):
+    """β (genomslag) och k (förskjutning i vardagar) mot företagets fredagspriser, plus restfelets kvantiler."""
+    pairs = _company_pairs(company, product)
+    default = {"beta": 1.0, "k": 1, "resid_lo": 0.0, "resid_hi": 0.0, "n": len(pairs)}
+    if len(pairs) < MIN_WEEKS:
+        return default
+    series = daily[PRODUCTS[product]]
+    y = np.array([a for _, a in pairs])
+    best = None
+    for k in (0, 1, 2):
+        x = np.array([nowcast(series, F, F + WEEK, k)[0] for F, _ in pairs])
+        beta = float(x @ y / (x @ x)) if x @ x else 1.0
+        resid = y - beta * x
+        if best is None or np.abs(resid).mean() < best[0]:
+            best = (np.abs(resid).mean(), k, beta, resid)
+    _, k, beta, resid = best
+    return {"beta": beta, "k": k, "resid_lo": float(np.quantile(resid, BAND_Q)),
+            "resid_hi": float(np.quantile(resid, 1 - BAND_Q)), "n": len(pairs)}
 
 
-def direction(x):
-    return np.where(x > DEADBAND, 1, np.where(x < -DEADBAND, -1, 0))
+def simulate_band(series, k=1, beta=1.0, since=None):
+    """Hur mycket ändras indikationen av de dagar som ännu inte är kända? Kvantiler av
+    (slutlig − tidig indikation) per antal kända dagar 0–5. Standard: senaste årets veckor, eftersom
+    rörligheten varierar kraftigt mellan år (hela historiken gav 60–70 % träff, senaste året ~80 %)."""
+    s = series.dropna()
+    since = since or s.index.max() - pd.Timedelta(days=365)
+    errs = {n: [] for n in range(6)}
+    for F in pd.date_range(max(pd.Timestamp(since), s.index.min() + 3 * WEEK), s.index.max() - WEEK, freq="W-FRI"):
+        days = period_list_days(F, k)
+        full, _ = nowcast(s, F, days[-1], k, beta)
+        for n in range(6):
+            asof = days[n - 1] if n else days[0] - pd.Timedelta(days=1)
+            errs[n].append(full - nowcast(s, F, asof, k, beta)[0])
+    return {n: (float(np.quantile(e, BAND_Q)), float(np.quantile(e, 1 - BAND_Q))) for n, e in errs.items()}
 
 
-# 7,5/92,5 %-kvantiler av senaste årets fel gav i test mot historiken ~80 % träff (10/90 gav bara ~75 %,
-# eftersom felen varierar med hur orolig marknaden är).
-BAND_Q = 0.075
+def combine(lo, hi, rlo, rhi):
+    """Lägger ihop två oberoende felkällor (okända dagar + skillnad listpris/företagspris)."""
+    return -float(np.hypot(lo, rlo)), float(np.hypot(hi, rhi))
 
 
-def metrics(bt, band_n=52, lag=1):
-    """band_n = antal senaste fel som spannet bygger på (ett år). lag = rader innan ett fel blir känt.
-    coverage = andel gånger verkligheten hamnade i spannet, när spannet bara byggde på tidigare fel."""
-    err = bt["y"] - bt["pred"]
-    roll = err.rolling(band_n, min_periods=band_n)
-    lo, hi = roll.quantile(BAND_Q).shift(lag), roll.quantile(1 - BAND_Q).shift(lag)
-    ok = lo.notna()
-    recent = err.iloc[-band_n:]
-    return {
-        "hit_rate": float((direction(bt["y"]) == direction(bt["pred"])).mean()),
-        "mae": float(err.abs().mean()),
-        "naive_mae": float(bt["y"].abs().mean()),
-        "band_lo": float(recent.quantile(BAND_Q)),
-        "band_hi": float(recent.quantile(1 - BAND_Q)),
-        "coverage": float(((err[ok] >= lo[ok]) & (err[ok] <= hi[ok])).mean()),
-    }
+def backtest_company(daily, company, product, cal):
+    """Indikationen på tisdag och torsdag före varje fredagsbesked mot verklig förändring (kr/m³).
+    OBS: β och k är kalibrerade på samma veckor, så träffsäkerheten blir något för optimistisk."""
+    pairs = _company_pairs(company, product)
+    if not pairs:
+        return pd.DataFrame(columns=["actual", "tis", "tor"])
+    series = daily[PRODUCTS[product]]
+    rows = {F: {"actual": a,
+                "tis": nowcast(series, F, F - pd.Timedelta(days=3), cal["k"], cal["beta"])[0],
+                "tor": nowcast(series, F, F - pd.Timedelta(days=1), cal["k"], cal["beta"])[0]}
+            for F, a in pairs}
+    return pd.DataFrame.from_dict(rows, orient="index")[["actual", "tis", "tor"]]
+
+
+DEADBAND = 50  # kr/m³ (= 0,05 kr/l); mindre förändring räknas som oförändrat
 
 
 def _dir_word(x):
-    return {1: "UPP", -1: "NER", 0: "OFÖRÄNDRAT"}[int(direction(np.array([x]))[0])]
+    return "UPP" if x > DEADBAND else "NER" if x < -DEADBAND else "OFÖRÄNDRAT"
+
+
+def _bulk_change(since, until, row, path=None):
+    """Förändring i Preems bulkpris (kr/m³) mellan två veckor, om båda finns sparade."""
+    path = Path(path or BULK_FILE)
+    if not path.exists():
+        return None
+    b = pd.read_csv(path, parse_dates=["datum"])
+    b = b[b["rad"] == row].set_index("datum")["kr_m3"].sort_index()
+    if b.empty or b.index.min() > since:
+        return None
+    return float(b.asof(until) - b.asof(since))
+
+
+def current_price(company, product, week_start):
+    """Företagets pris för veckan som börjar week_start: (pris, uppskattat?). Saknas veckan används senaste
+    ifyllda pris + förändringen i Preems bulkpris sedan dess."""
+    if company.empty or product not in company:
+        return None, False
+    s = company[product].dropna()
+    s = s[s.index <= week_start]
+    if s.empty:
+        return None, False
+    if s.index[-1] == week_start:
+        return float(s.iloc[-1]), False
+    change = _bulk_change(s.index[-1], week_start, BULK_FOR[product])
+    return float(s.iloc[-1] + (change or 0.0)), True
 
 
 def main(argv=None):
@@ -195,75 +307,71 @@ def main(argv=None):
     sys.stdout.reconfigure(encoding="utf-8")  # Windows-konsolen är cp1252 annars
     warnings.filterwarnings("ignore", message=".*xlrd.*")
 
-    preem = fetch_preem(args.preem)
-    ulsd, usdsek = fetch_ulsd(), fetch_usdsek()
+    raw, bulk = fetch_preem(args.preem)
+    try:
+        append_bulk(bulk)
+    except OSError as e:
+        print(f"Varning: kunde inte spara bulkpriser ({e}).")
+    daily = remove_tax_jumps(raw)
+    company = load_company_prices()
+    today = pd.Timestamp(date.today())
+    F = next_friday(today)
+    week_start = F - pd.Timedelta(days=4)  # veckan som gäller nu började måndagen efter förra beskedet
 
-    # Kort sikt: Preem tar efter marknaden inom 1–5 dagar.
-    day = build_daily(preem, ulsd, usdsek)
-    window = 3 * 365
-    ms = metrics(backtest(day, window, DAILY_FEATURES, skip=SHORT_H - 1), band_n=365, lag=SHORT_H)
-    known = day.dropna(subset=DAILY_FEATURES + ["y"]).iloc[-window:]
-    pred_s = float(predict(fit(known, DAILY_FEATURES), day.iloc[[-1]], DAILY_FEATURES)[0])
-    moved = float(day[DAILY_FEATURES[0]].iloc[-7:].sum())
+    bands, products, accuracy, hits = {}, [], [], []
+    for product, series in PRODUCTS.items():
+        cal = calibrate(daily, company, product)
+        key = (series, cal["k"])
+        if key not in bands:
+            bands[key] = simulate_band(daily[series], cal["k"])
+        delta, known = nowcast(daily[series], F, today, cal["k"], cal["beta"])
+        blo, bhi = (cal["beta"] * x for x in bands[key][known])
+        lo, hi = combine(min(blo, bhi), max(blo, bhi), cal["resid_lo"], cal["resid_hi"])
+        cur, estimated = current_price(company, product, week_start)
+        products.append({"name": product, "series": series, "known": known, "current": cur,
+                         "current_estimated": estimated, "delta": delta, "lo": delta + lo, "hi": delta + hi,
+                         "dir": _dir_word(delta), "beta": cal["beta"], "k": cal["k"], "n": cal["n"]})
+        bt = backtest_company(daily, company, product, cal)
+        for F_, r in bt.iterrows():
+            accuracy.append({"friday": f"{F_:%Y-%m-%d}", "product": product,
+                             "actual": r["actual"], "tis": r["tis"], "tor": r["tor"]})
+            for col, asof in (("tis", F_ - pd.Timedelta(days=3)), ("tor", F_ - pd.Timedelta(days=1))):
+                n = nowcast(daily[series], F_, asof, cal["k"])[1]
+                b_lo, b_hi = (cal["beta"] * x for x in bands[key][n])
+                l, h = combine(min(b_lo, b_hi), max(b_lo, b_hi), cal["resid_lo"], cal["resid_hi"])
+                hits.append(r[col] + l <= r["actual"] <= r[col] + h)
 
-    # Vecka: snitt kommande 7 dagar.
-    wk = build_weekly(preem, ulsd, usdsek)
-    bt = backtest(wk)
-    m = metrics(bt)
-    train = wk.dropna(subset=FEATURES + ["y"]).iloc[-156:]
-    last = wk.iloc[[-1]]
-    pred = float(predict(fit(train), last)[0])
+    print(f"Indikation {today:%Y-%m-%d} för fredagsbeskedet {F:%Y-%m-%d} (kr/m³, utan moms och skatt)")
+    for p in products:
+        now = f"{p['current']:>8.0f}{'*' if p['current_estimated'] else ' '}" if p["current"] is not None else "       – "
+        print(f"  {p['name']:<18} nu {now}  väntad {p['delta']:+6.0f}  spann {p['lo']:+6.0f} till {p['hi']:+6.0f}"
+              f"  {p['dir']:<10} ({p['known']} av 5 dagar kända)")
+    if company.empty:
+        print(f"  (Inga fredagspriser i {COMPANY_FILE} – visar bara förändringar, okalibrerat.)")
 
-    def report(p, mm, unit):
-        print(f"  Väntad förändring: {p:+.2f} kr/l  (troligt spann {p + mm['band_lo']:+.2f} till "
-              f"{p + mm['band_hi']:+.2f}, träffat {mm['coverage']:.0%} historiskt)  → {_dir_word(p)}")
-        print(f"  Historiskt: rätt riktning {mm['hit_rate']:.0%} av {unit}, medelfel {mm['mae']:.2f} kr/l "
-              f"(att gissa \"oförändrat\" ger {mm['naive_mae']:.2f})")
-        if mm["mae"] >= mm["naive_mae"]:
-            print("  VARNING: slår inte 'oförändrat' – lita inte på riktningen, bara på spannet.")
-
-    print(f"Preem diesel (företagskort) senast: {preem.iloc[-1]:.2f} kr/l ({preem.index[-1]:%Y-%m-%d})")
-    print(f"\nKORT SIKT – Preems pris om {SHORT_H} dagar")
-    print(f"  Marknaden senaste 7 dagarna: {moved:+.2f} kr/l (omräknat inkl moms)")
-    report(pred_s, ms, "dagarna")
-    print("\nVECKA – snittpris kommande 7 dagar mot nu")
-    report(pred, m, "veckorna")
-
-    OUTPUT.mkdir(exist_ok=True)
-    out = bt.copy()
-    out.loc[last.index[0], ["y", "pred"]] = [np.nan, pred]
-    out.round(4).to_csv(OUTPUT / "prognos_vecka.csv")
-
-    now, base = preem.index[-1], float(preem.iloc[-1])
-    hist = preem.reindex(pd.date_range(now - pd.Timedelta(days=365), now)).ffill().dropna()
-
-    def summary(p, mm):
-        return {"pred": p, "lo": p + mm["band_lo"], "hi": p + mm["band_hi"], "dir": _dir_word(p),
-                "hit": mm["hit_rate"], "cov": mm["coverage"], "mae": mm["mae"], "naive": mm["naive_mae"]}
-
-    def point(p, mm, days, label, color):
-        return {"date": f"{now + pd.Timedelta(days=days):%Y-%m-%d}", "value": base + p, "label": label,
-                "lo": base + p + mm["band_lo"], "hi": base + p + mm["band_hi"], "color": color}
-
+    hist = raw["Diesel"].dropna()
+    hist = hist[hist.index >= today - pd.Timedelta(days=120)]
+    periods = []
+    for f in pd.date_range(hist.index.min() + WEEK, F, freq="W-FRI"):
+        days = period_list_days(f, 1)
+        m, _ = period_mean(raw["Diesel"], f, today, 1)
+        periods.append({"friday": f"{f:%Y-%m-%d}", "start": f"{days[0]:%Y-%m-%d}", "end": f"{days[-1]:%Y-%m-%d}",
+                        "mean": round(m / 1000 * VAT, 3), "partial": bool(days[-1] > hist.index.max())})
     ctx = {
-        "generated": f"{date.today():%Y-%m-%d}",
-        "price": base,
-        "price_date": f"{now:%Y-%m-%d}",
-        "short": {**summary(pred_s, ms), "h": SHORT_H, "moved": moved},
-        "week": summary(pred, m),
+        "generated": f"{today:%Y-%m-%d}",
+        "friday": f"{F:%Y-%m-%d}",
+        "known": products[0]["known"],
+        "has_company": not company.empty,
+        "products": products,
+        "accuracy": accuracy,
+        "coverage": float(np.mean(hits)) if hits else None,
         "history": [[f"{d:%Y-%m-%d}", round(float(v), 2)] for d, v in hist.items()],
-        "forecasts": [point(pred_s, ms, SHORT_H, f"Om {SHORT_H} dagar", "--series-3"),
-                      point(pred, m, 4, "Snitt kommande 7 dagar", "--series-2")],  # mitt i veckan
+        "periods": periods,
     }
+    OUTPUT.mkdir(exist_ok=True)
     path = OUTPUT / "rapport.html"
     path.write_text(render_report(ctx), encoding="utf-8")
     print(f"\nRapport: {path}")
-
-
-def render_report(ctx):
-    """Fyller mallen med data som JSON. '</' escapas så att text aldrig kan stänga <script>."""
-    blob = json.dumps(ctx, ensure_ascii=False).replace("</", "<\\/")
-    return TEMPLATE.read_text(encoding="utf-8").replace("__DATA__", blob, 1)
 
 
 if __name__ == "__main__":
