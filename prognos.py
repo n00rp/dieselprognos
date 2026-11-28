@@ -122,14 +122,24 @@ def fetch_preem(path=None):
     return df.sort_index(), bulk
 
 
+def tax_dates(daily):
+    """Skatteändringar: varje 1 jan och 1 jul, plus månadens första dag när 95 och 98 hoppar exakt lika mycket
+    (minst 0,30 kr/l) – så ser skatteändringar ut i Preems listpris (t.ex. 2026-05-01 och 2026-10-01)."""
+    years = range(daily.index.min().year, daily.index.max().year + 1)
+    dates = {pd.Timestamp(y, m, 1) for y in years for m in (1, 7)}
+    x = daily[["95 oktan", "98 oktan"]].ffill().diff()
+    same = (x["95 oktan"] - x["98 oktan"]).abs() < 0.005
+    dates |= set(x.index[(x.index.day == 1) & same & (x["95 oktan"].abs() >= 0.3)])
+    return sorted(dates)
+
+
 def remove_tax_jumps(daily, dates=None):
-    """Tar bort prishoppet på skattedatum (standard: varje 1 jan och 1 jul) så att perioder kan jämföras.
+    """Tar bort prishoppet på skattedatum så att perioder kan jämföras.
     Avtalspriset är exklusive skatt; listpriset inkluderar skatt."""
     # ponytail: dagens marknadsrörelse på skattedatumet rensas också bort (±~0,1 kr/l); explicit skattetabell om det syns
     out = daily.copy()
     if dates is None:
-        years = range(daily.index.min().year, daily.index.max().year + 1)
-        dates = [pd.Timestamp(y, m, 1) for y in years for m in (1, 7)]
+        dates = tax_dates(daily)
     for d in dates:
         prev = out.loc[:d - pd.Timedelta(days=1)].ffill().iloc[-1:] if (out.index < d).any() else None
         if prev is None or d not in out.index:
@@ -142,10 +152,18 @@ def remove_tax_jumps(daily, dates=None):
 def load_company_prices(path=None):
     """Företagets fredagspriser (kr/m³): index = vecka_fran (måndag), en kolumn per produkt."""
     path = Path(path or COMPANY_FILE)
-    if not path.exists():
+    if not path.exists() or not path.read_text(encoding="utf-8-sig").strip():
         return pd.DataFrame()
-    df = pd.read_csv(path, parse_dates=["vecka_fran"]).set_index("vecka_fran").sort_index()
-    return df.apply(pd.to_numeric, errors="coerce")
+    # sep=None gissar avgränsare: svenskt Excel sparar med ';' och decimalkomma
+    df = pd.read_csv(path, sep=None, engine="python", dtype=str, encoding="utf-8-sig")
+    df.columns = [c.strip() for c in df.columns]
+    df["vecka_fran"] = pd.to_datetime(df["vecka_fran"].str.strip())
+    df = df.drop_duplicates("vecka_fran", keep="last").set_index("vecka_fran").sort_index()
+    not_monday = df.index[df.index.day_of_week != 0]
+    if len(not_monday):
+        print(f"Varning: vecka_fran ska vara måndagen veckan priset gäller – kontrollera {', '.join(f'{d:%Y-%m-%d}' for d in not_monday)}")
+    clean = df.apply(lambda c: c.str.replace(r"\s", "", regex=True).str.replace(",", "."))
+    return clean.apply(pd.to_numeric, errors="coerce")
 
 
 def append_bulk(bulk, path=None):
@@ -193,7 +211,8 @@ def period_mean(series, friday, asof, k=1):
     cutoff = min(pd.Timestamp(asof), s.index.max())
     days = period_list_days(friday, k)
     vals = [s.asof(min(d, cutoff)) for d in days]
-    return float(np.mean(vals)) / VAT * 1000, sum(d <= cutoff for d in days)
+    # bara dagar med faktiskt pris räknas som kända (Preems xls kan sakna dagar före sidans dagspris)
+    return float(np.mean(vals)) / VAT * 1000, sum(d <= cutoff and d in s.index for d in days)
 
 
 def nowcast(series, friday, asof, k=1, beta=1.0):

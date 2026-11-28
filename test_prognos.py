@@ -169,3 +169,39 @@ def test_band_uses_last_year_by_default():
     lo, hi = prognos.simulate_band(s, k=1)[0]
     lo_all, hi_all = prognos.simulate_band(s, k=1, since="2009-01-01")[0]
     assert hi - lo > 2 * (hi_all - lo_all)
+
+
+# ---------- Rättningar efter slutgranskning ----------
+
+def test_remove_tax_jump_detects_month_start_tax_change():
+    idx = pd.date_range("2026-09-28", periods=7)
+    df = pd.DataFrame({"Diesel": [20, 20, 20, 21.05, 21.05, 21.05, 21.15],
+                       "HVO100": [30, 30, 30, 30.65, 30.65, 30.65, 30.65],
+                       "95 oktan": [15, 15, 15, 16.6, 16.6, 16.6, 16.7],
+                       "98 oktan": [16, 16, 16, 17.6, 17.6, 17.6, 17.7]}, index=idx)
+    out = prognos.remove_tax_jumps(df)
+    assert abs(out.loc["2026-10-02", "Diesel"] - 20) < 1e-9 and abs(out.loc["2026-10-02", "95 oktan"] - 15) < 1e-9
+    assert abs(out.loc["2026-10-04", "95 oktan"] - 15.1) < 1e-9  # vanlig marknadsrörelse senare ligger kvar
+
+
+def test_period_mean_does_not_count_gap_days_as_known():
+    F = pd.Timestamp("2026-12-04")  # listdagar 30 nov – 4 dec
+    s = pd.Series({pd.Timestamp("2026-11-30"): 20.0, pd.Timestamp("2026-12-03"): 21.0})  # 1–2 dec saknas
+    _, known = prognos.period_mean(s, F, asof=pd.Timestamp("2026-12-03"))
+    assert known == 2
+
+
+def test_load_company_prices_swedish_excel(tmp_path):
+    p = tmp_path / "f.csv"
+    p.write_text("vecka_fran;Diesel B0;HVO100\n2026-07-06;8 300;\n2026-07-13;8350,5;21000\n2026-07-13;8360;21000\n",
+                 encoding="utf-8-sig")
+    df = prognos.load_company_prices(p)
+    assert list(df.index) == [pd.Timestamp("2026-07-06"), pd.Timestamp("2026-07-13")]
+    assert df.loc["2026-07-06", "Diesel B0"] == 8300 and df.loc["2026-07-13", "Diesel B0"] == 8360
+    empty = tmp_path / "tom.csv"
+    empty.write_text("", encoding="utf-8")
+    assert prognos.load_company_prices(empty).empty
+
+
+def test_report_says_coverage_is_in_sample():
+    assert "samma veckor" in prognos.TEMPLATE.read_text(encoding="utf-8").split("Inom spannet", 1)[1][:200]

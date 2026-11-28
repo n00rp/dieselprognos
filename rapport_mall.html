@@ -215,7 +215,7 @@ function showAcc() {
     ["Medelfel torsdag", m3(mae("tor")) + " kr/m³"], ["Medelfel tisdag", m3(mae("tis")) + " kr/m³"],
     ["Rätt riktning torsdag", Math.round(hit("tor") * 100) + " %"],
     ["Gissa ”oförändrat”", m3(naive) + " kr/m³"],
-    ...(D.coverage == null ? [] : [["Inom spannet (alla)", Math.round(D.coverage * 100) + " %"]]),
+    ...(D.coverage == null ? [] : [["Inom spannet (alla, samma veckor som kalibreringen)", Math.round(D.coverage * 100) + " %"]]),
   ].map(([k, v]) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
   document.querySelector("#acc-table tbody").innerHTML = rows.slice().reverse().map(r =>
     `<tr><td>${fmtDate(r.friday)}</td><td>${signed(r.actual)}</td><td>${signed(r.tis)}</td><td>${signed(r.tor)}</td></tr>`).join("");
