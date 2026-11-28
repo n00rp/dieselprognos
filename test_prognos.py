@@ -205,3 +205,18 @@ def test_load_company_prices_swedish_excel(tmp_path):
 
 def test_report_says_coverage_is_in_sample():
     assert "samma veckor" in prognos.TEMPLATE.read_text(encoding="utf-8").split("Inom spannet", 1)[1][:200]
+
+
+def test_load_company_prices_text_blocks(tmp_path):
+    p = tmp_path / "f.csv"
+    p.write_text("Alla priser är exklusive moms\r\n\r\n03/07\r\n\r\nDiesel B0: 10000,00\r\nE10: 11000,00\r\n"
+                 "Bensin 95: 9000,00\r\n\r\n10/07\r\n\r\nDiesel B0: 10500,50 \r\nE32: 12000,25\r\n", encoding="utf-8")
+    df = prognos.load_company_prices(p, today=date(2026, 11, 29))
+    assert list(df.index) == [pd.Timestamp("2026-07-06"), pd.Timestamp("2026-07-13")]  # fredagsbesked + 3 dagar
+    assert df.loc["2026-07-13", "Diesel B0"] == 10500.5
+    assert df.loc["2026-07-06", "Eldningsolja E10"] == 11000.0
+    assert df.loc["2026-07-13", "Eldningsolja E32"] == 12000.25
+    assert np.isnan(df.loc["2026-07-13", "Bensin 95"])
+    # datum utan år som ligger efter idag hör till förra året
+    p.write_text("19/12\nDiesel B0: 9000\n", encoding="utf-8")
+    assert prognos.load_company_prices(p, today=date(2026, 11, 29)).index[0] == pd.Timestamp("2025-12-22")

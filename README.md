@@ -33,10 +33,25 @@ skrivas ut som PDF. Testerna körs med `.venv\Scripts\python -m pytest`.
 
 ## Era fredagspriser
 
-1. Kopiera `fredagspriser_mall.csv` till `data/fredagspriser.csv`.
-2. Fyll i en rad per vecka: `vecka_fran` = måndagen då priset börjar gälla (ÅÅÅÅ-MM-DD) och priset i kr/m³
-   (utan moms och skatt) per produkt. Tomma celler är okej.
-3. Fyll i varje fredag när Preems besked kommit.
+Spara priserna i `data/fredagspriser.csv` i något av två format:
+
+**Text** – enklast att fylla på varje fredag. Datumet är fredagsbeskedet (dd/mm), sedan en rad per produkt i
+kr/m³ utan moms. `E10`/`E32` går bra som förkortning för eldningsoljorna.
+
+```
+03/07
+
+Diesel B0: 10000,00
+Diesel B7: 9900,00
+HVO100: 19000,00
+E10: 11000,00
+E32: 11500,00
+Bensin 95: 9000,00
+Bensin 98: 9800,00
+```
+
+**Tabell** – kopiera `fredagspriser_mall.csv`; en rad per vecka där `vecka_fran` = måndagen då priset börjar
+gälla (ÅÅÅÅ-MM-DD). Svenskt Excel (semikolon, decimalkomma) fungerar. Tomma celler är okej.
 
 Med minst 8 veckor kalibreras indikationen mot era priser (hur stor del av förändringen som slår igenom och
 exakt hur många dagars förskjutning som stämmer), och rapporten visar träffsäkerheten vecka för vecka.
@@ -74,8 +89,10 @@ till vecka och behövs därför inte i programmet.
 
 ## Begränsningar
 
-- **Skatteändringar** 1 januari och 1 juli rensas bort automatiskt (prishoppet den dagen tas bort). Rör sig
-  marknaden kraftigt just den dagen blir rensningen något fel.
+- **Skatteändringar** rensas bort automatiskt: varje 1 januari och 1 juli, plus månadsskiften där 95 och 98 ändras
+  exakt lika mycket (minst 0,30 kr/l), som 2026-05-01 och 2026-10-01. Prishoppet den dagen tas bort. Rör sig
+  marknaden kraftigt just den dagen blir rensningen något fel. Om ert pris för en produkt delvis följer med i en
+  skatteändring (som Diesel B0 vecka 40) blir indikationen fel den veckan.
 - **Byte mellan sommar- och vinterkvalitet** syns inte i indikationen.
 - **B7** följer diesel; RME-andelen ingår inte.
 - **HVO100** finns bara i Preems prishistorik, som uppdateras med några dagars fördröjning. Indikationen för

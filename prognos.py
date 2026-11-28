@@ -149,11 +149,42 @@ def remove_tax_jumps(daily, dates=None):
     return out
 
 
-def load_company_prices(path=None):
-    """Företagets fredagspriser (kr/m³): index = vecka_fran (måndag), en kolumn per produkt."""
+ALIASES = {"E10": "Eldningsolja E10", "E32": "Eldningsolja E32"}
+
+
+def _parse_text_blocks(text, today):
+    """Fritt textformat: en rad 'dd/mm' (fredagsbeskedet) följd av rader 'Produkt: 10000,00'.
+    Datum utan år antas vara senast passerade sådana datum. Index = måndagen efter beskedet."""
+    rows, friday = {}, None
+    for line in text.splitlines():
+        line = line.strip()
+        if m := re.fullmatch(r"(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?", line):
+            day, month, year = int(m[1]), int(m[2]), m[3]
+            if year:
+                friday = pd.Timestamp(int(year) + (2000 if len(year) == 2 else 0), month, day)
+            else:
+                friday = pd.Timestamp(today.year, month, day)
+                if friday > pd.Timestamp(today):
+                    friday = friday.replace(year=today.year - 1)
+        elif friday is not None and (m := re.fullmatch(r"(.+?):\s*([\d\s.,]+)", line)):
+            name = ALIASES.get(m[1].strip(), m[1].strip())
+            if name not in PRODUCTS:
+                print(f"Varning: okänd produkt '{name}' i fredagspriser – ignoreras.")
+                continue
+            rows.setdefault(friday + pd.Timedelta(days=3), {})[name] = _num(m[2])
+    df = pd.DataFrame.from_dict(rows, orient="index").sort_index()
+    return df.reindex(columns=[c for c in PRODUCTS if c in df.columns]).rename_axis("vecka_fran")
+
+
+def load_company_prices(path=None, today=None):
+    """Företagets fredagspriser (kr/m³): index = vecka_fran (måndag), en kolumn per produkt.
+    Läser antingen CSV enligt fredagspriser_mall.csv eller fritt textformat ('03/07' + 'Diesel B0: 10000,00')."""
     path = Path(path or COMPANY_FILE)
-    if not path.exists() or not path.read_text(encoding="utf-8-sig").strip():
+    text = path.read_text(encoding="utf-8-sig") if path.exists() else ""
+    if not text.strip():
         return pd.DataFrame()
+    if "vecka_fran" not in text.splitlines()[0]:
+        return _parse_text_blocks(text, today or date.today())
     # sep=None gissar avgränsare: svenskt Excel sparar med ';' och decimalkomma
     df = pd.read_csv(path, sep=None, engine="python", dtype=str, encoding="utf-8-sig")
     df.columns = [c.strip() for c in df.columns]
