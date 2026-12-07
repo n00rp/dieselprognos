@@ -8,58 +8,68 @@ Rotterdamnoteringarna är inte öppna. Preems dagliga listpris följer däremot 
 dags fördröjning, och det är öppet. Snittet av listpriset över noteringsdagarna ger därför en bra
 indikation, som blir skarpare för varje dag i veckan.
 
-## Kom igång
+## Använda appen
 
-Kräver Python 3.11 eller senare.
+### Första gången
 
-**Windows (PowerShell):**
+1. Installera Python 3.11 eller senare från [python.org](https://www.python.org/downloads/). Kryssa i
+   **"Add python.exe to PATH"** i installationen.
+2. Hämta programmet: `git clone https://github.com/n00rp/dieselprognos.git`
+3. Dubbelklicka på **`Starta.bat`** i mappen. Första gången installeras det som behövs (en minut).
 
-```powershell
+### Varje dag
+
+Dubbelklicka på `Starta.bat`. Webbläsaren öppnas med appen; svarta fönstret som öppnas samtidigt ska stå
+kvar så länge appen används (stäng det för att avsluta). Appen nås bara från den egna datorn.
+
+- **Indikation** – vart nästa fredagsbesked är på väg, per produkt. Preems priser hämtas automatiskt en
+  gång per dag; **Uppdatera** hämtar på nytt. **Öppna rapportfil** visar `output/rapport.html`, en
+  fristående kopia som går att skicka eller skriva ut som PDF.
+- **Veckans pris** – när Preems besked kommit på fredagen: välj datumet, fyll i priserna (kr/m³ utan moms),
+  **Spara**. Indikationen räknas om direkt.
+- **Historik** – alla inlagda fredagspriser i en tabell och graf. **Ändra** och **Ta bort** rättar fel.
+
+Om Preem ändrar sin webbplats och hämtningen slutar fungera: ladda ner prishistoriken (.xls) från
+[preem.se/foretag/listpriser](https://www.preem.se/foretag/listpriser/) och välj **Ladda upp prishistorik**.
+
+### Nya versioner
+
+Kör `git pull` i mappen och starta som vanligt. `Starta.bat` installerar om paket om det behövs.
+
+**Mappen `data/` checkas aldrig in i git** – där ligger era inköpspriser (`fredagspriser.csv`) och Preems
+data. Ta gärna en kopia av den ibland.
+
+## För utvecklare
+
+Kommandoraden fungerar som tidigare (Python 3.11+):
+
+```bash
 python -m venv .venv
+```
+```bash
 .venv\Scripts\python -m pip install -r requirements.txt
+```
+```bash
 .venv\Scripts\python prognos.py
 ```
 
-**macOS / Linux:**
+Skriver `output/rapport.html`. Testerna körs med `.venv\Scripts\python -m pytest`.
 
-```bash
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python prognos.py
-```
-
-Resultatet hamnar i `output/rapport.html`. Öppna den i valfri webbläsare; den fungerar utan internet och kan
-skrivas ut som PDF. Testerna körs med `.venv\Scripts\python -m pytest`.
-
-## Era fredagspriser
-
-Spara priserna i `data/fredagspriser.csv` i något av två format:
-
-**Text** – enklast att fylla på varje fredag. Datumet är fredagsbeskedet (dd/mm), sedan en rad per produkt i
-kr/m³ utan moms. `E10`/`E32` går bra som förkortning för eldningsoljorna.
+`data/fredagspriser.csv` kan också skrivas för hand, antingen i tabellformat (`fredagspriser_mall.csv`, en rad
+per vecka där `vecka_fran` = måndagen priset börjar gälla; svenskt Excel fungerar) eller i textformat –
+datumet är fredagsbeskedet:
 
 ```
 03/07
 
 Diesel B0: 10000,00
-Diesel B7: 9900,00
-HVO100: 19000,00
 E10: 11000,00
-E32: 11500,00
 Bensin 95: 9000,00
-Bensin 98: 9800,00
 ```
 
-**Tabell** – kopiera `fredagspriser_mall.csv`; en rad per vecka där `vecka_fran` = måndagen då priset börjar
-gälla (ÅÅÅÅ-MM-DD). Svenskt Excel (semikolon, decimalkomma) fungerar. Tomma celler är okej.
-
-Med minst 8 veckor kalibreras indikationen mot era priser (hur stor del av förändringen som slår igenom och
-exakt hur många dagars förskjutning som stämmer), och rapporten visar träffsäkerheten vecka för vecka.
-Utan filen visas bara väntade förändringar.
-
-**Mappen `data/` checkas aldrig in i git** – den innehåller era inköpspriser. Där sparas också Preems
-bulkpriser från webben vid varje körning (`data/preem_bulk.csv`), så att ett veckopris som inte fyllts i kan
-uppskattas.
+Textformatet konverteras till tabellformat när appen startar (originalet sparas som
+`data/fredagspriser_original.txt`). Med minst 8 veckor kalibreras indikationen mot era priser och rapporten
+visar träffsäkerheten vecka för vecka.
 
 ## Vad rapporten visar
 

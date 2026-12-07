@@ -85,7 +85,7 @@ def test_render_report_injects_data():
     ctx = {"x": 1, "s": "</script><script>"}
     html = prognos.render_report(ctx)
     assert "__DATA__" not in html and "</script><script>" not in html
-    blob = html.split("const D = ", 1)[1].split(";\n", 1)[0]
+    blob = html.split("let D = ", 1)[1].split(";\n", 1)[0]
     assert json.loads(blob.replace("<\\/", "</")) == ctx
 
 

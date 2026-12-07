@@ -38,6 +38,7 @@
   --warn-bg: #2b2412; --warn-border: #c98500; --badge-bg: #f0efec; --badge-fg: #1a1a19;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }  /* annars vinner .tabs/.toolbar display:flex */
 body { margin: 0; background: var(--surface-0); color: var(--text-primary);
   font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 main { max-width: 1040px; margin: 0 auto; padding: 32px 16px 48px; }
@@ -92,6 +93,30 @@ details { margin-top: 12px; font-size: 13px; color: var(--text-secondary); }
 .explain p:last-child { margin-bottom: 0; }
 footer { margin-top: 24px; font-size: 12px; color: var(--text-muted); }
 footer a { color: inherit; }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
+.tabs button { font: inherit; font-size: 14px; padding: 8px 14px; border: 0; border-bottom: 2px solid transparent;
+  background: none; color: var(--text-secondary); cursor: pointer; margin-bottom: -1px; }
+.tabs button[aria-selected="true"] { color: var(--text-primary); font-weight: 600; border-bottom-color: var(--series-1); }
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 16px; }
+.toolbar .status { color: var(--text-muted); font-size: 13px; margin-left: auto; }
+.btn { font: inherit; font-size: 14px; padding: 6px 14px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--surface-1); color: var(--text-primary); cursor: pointer; }
+.btn.primary { background: var(--series-1); border-color: var(--series-1); color: #fff; font-weight: 600; }
+.btn.small { font-size: 12px; padding: 3px 10px; }
+.btn:disabled { opacity: .5; cursor: progress; }
+.msg { margin: 0 0 16px; font-size: 13px; padding: 8px 12px; border-radius: 4px; border-left: 3px solid var(--series-1); background: var(--grid); }
+.msg.err { border-left-color: #d03b3b; background: var(--warn-bg); }
+.form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px 16px; margin: 12px 0 16px; }
+.form-grid label, .field label { display: block; font-size: 12px; color: var(--text-muted); margin-bottom: 4px; }
+input[type=date], input.price { font: inherit; font-size: 15px; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border);
+  background: var(--surface-0); color: var(--text-primary); width: 100%; font-variant-numeric: tabular-nums; }
+.field { max-width: 220px; }
+.hint { font-size: 12px; color: var(--text-muted); margin-top: 4px; }
+.hint.err { color: #d03b3b; }
+#hist-chart { position: relative; }
+#hist-chart svg { display: block; width: 100%; height: 260px; }
+#hist-chart text { fill: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+@media print { .tabs, .toolbar { display: none; } }
 @media print { body { background: #fff; } .card { break-inside: avoid; } }
 </style>
 </head>
@@ -109,6 +134,22 @@ footer a { color: inherit; }
     </div>
   </header>
 
+  <nav class="tabs" id="tabs" role="tablist" hidden>
+    <button role="tab" data-tab="indikation" aria-selected="true">Indikation</button>
+    <button role="tab" data-tab="pris" aria-selected="false">Veckans pris</button>
+    <button role="tab" data-tab="historik" aria-selected="false">Historik</button>
+  </nav>
+  <div class="msg" id="msg" hidden></div>
+
+  <div id="tab-indikation">
+  <div class="toolbar" id="toolbar" hidden>
+    <button class="btn primary" id="btn-update">Uppdatera</button>
+    <button class="btn" id="btn-open">Öppna rapportfil</button>
+    <button class="btn" id="btn-upload">Ladda upp prishistorik (.xls)</button>
+    <input type="file" id="file-upload" accept=".xls,.xlsx" hidden>
+    <span class="status" id="fetched"></span>
+  </div>
+  <div class="note" id="fetch-warning" hidden></div>
   <div class="note" id="no-company" hidden>Inga fredagspriser inlagda i <code>data/fredagspriser.csv</code>.
     Rapporten visar bara väntad förändring och är inte kalibrerad mot era priser.</div>
 
@@ -157,6 +198,36 @@ footer a { color: inherit; }
       ändrats som vid en skatteändring. Byte mellan sommar- och vinterkvalitet syns inte i indikationen.</p>
   </section>
 
+  </div>
+
+  <div id="tab-pris" hidden>
+    <section class="card">
+      <h2>Veckans pris från Preem</h2>
+      <div class="field">
+        <label for="f-date">Fredagsbeskedets datum</label>
+        <input type="date" id="f-date">
+        <div class="hint" id="f-date-hint"></div>
+      </div>
+      <div class="form-grid" id="f-fields"></div>
+      <button class="btn primary" id="btn-save">Spara</button>
+      <div class="hint">Kr/m³ utan moms, som på Preems besked. Decimalkomma går bra. Tomma fält sparas som saknade.</div>
+    </section>
+  </div>
+
+  <div id="tab-historik" hidden>
+    <section class="card">
+      <div class="chart-head">
+        <h2>Veckopris över tid</h2>
+        <select id="hist-product" aria-label="Produkt"></select>
+      </div>
+      <div id="hist-chart"></div>
+    </section>
+    <section class="card">
+      <h2>Inlagda fredagspriser</h2>
+      <div class="scroll"><table id="hist-table"><thead></thead><tbody></tbody></table></div>
+    </section>
+  </div>
+
   <footer>
     Skapad <span id="generated"></span> med öppna data från
     <a href="https://www.preem.se/foretag/listpriser/">Preem listpriser</a>. Intern – innehåller företagets inköpspriser.
@@ -165,7 +236,8 @@ footer a { color: inherit; }
 </main>
 
 <script>
-const D = __DATA__;
+let D = __DATA__;
+const APP = D === null;
 const nf = new Intl.NumberFormat("sv-SE", { maximumFractionDigits: 0 });
 const m3 = x => nf.format(Math.round(x));
 const signed = x => (x > 0 ? "+" : x < 0 ? "−" : "±") + nf.format(Math.abs(Math.round(x)));
@@ -173,6 +245,7 @@ const kr = (x, d = 2) => x.toFixed(d).replace(".", ",");
 const fmtDate = (s, o = { day: "numeric", month: "short", year: "numeric" }) => new Date(s + "T00:00:00").toLocaleDateString("sv-SE", o);
 const DIR = { UPP: ["▲", "Upp"], NER: ["▼", "Ner"], "OFÖRÄNDRAT": ["▶", "Oförändrat"] };
 
+function renderIndikation() {
 document.getElementById("friday").textContent = fmtDate(D.friday, { weekday: "long", day: "numeric", month: "long" });
 document.getElementById("known").textContent = `${D.known} av 5 noteringsdagar kända`;
 document.getElementById("dots").innerHTML = Array.from({ length: 5 }, (_, i) => `<i class="${i < D.known ? "on" : ""}"></i>`).join("");
@@ -182,6 +255,7 @@ document.getElementById("no-company").hidden = D.has_company;
 const maxAbs = Math.max(1, ...D.products.flatMap(p => [Math.abs(p.lo), Math.abs(p.hi)]));
 const pos = x => 50 + 50 * x / maxAbs;
 const tbody = document.querySelector("#products tbody");
+tbody.innerHTML = "";
 let estimated = false;
 D.products.forEach(p => {
   const [icon, word] = DIR[p.dir];
@@ -197,16 +271,28 @@ D.products.forEach(p => {
     <td><span class="dir"><span aria-hidden="true">${icon}</span>${word}</span>${lag}</td></tr>`);
 });
 document.getElementById("products-foot").textContent =
-  (estimated ? "* Veckans pris är inte inlagt – uppskattat från senaste inlagda pris och Preems bulkpris. " : "") +
+  (estimated ? "* Veckans pris är inte inlagt – uppskattat från senaste inlagda pris och indikationens förändring. " : "") +
   "Förändring under ±50 kr/m³ räknas som oförändrat.";
 
 // --- träffsäkerhet ---
 const accProducts = [...new Set(D.accuracy.map(a => a.product))];
-if (!accProducts.length) document.getElementById("acc-card").hidden = true;
-const sel = document.getElementById("acc-product");
+document.getElementById("acc-card").hidden = !accProducts.length;
+const keep = sel.value;
+sel.innerHTML = "";
 accProducts.forEach(p => sel.insertAdjacentHTML("beforeend", `<option>${p}</option>`));
+if (accProducts.includes(keep)) sel.value = keep;
+if (accProducts.length) showAcc();
+draw();
+if (APP) {
+  document.getElementById("fetched").textContent = D.hamtad ? `Preem-data hämtad ${D.hamtad}` : "";
+  const w = document.getElementById("fetch-warning");
+  w.hidden = !D.varning; w.textContent = D.varning || "";
+}
+}
+const sel = document.getElementById("acc-product");
 const sign = x => (x > 50 ? 1 : x < -50 ? -1 : 0);
 function showAcc() {
+  if (!D) return;
   const rows = D.accuracy.filter(a => a.product === sel.value);
   const mae = k => rows.reduce((s, r) => s + Math.abs(r[k] - r.actual), 0) / rows.length;
   const hit = k => rows.filter(r => sign(r[k]) === sign(r.actual)).length / rows.length;
@@ -221,7 +307,6 @@ function showAcc() {
     `<tr><td>${fmtDate(r.friday)}</td><td>${signed(r.actual)}</td><td>${signed(r.tis)}</td><td>${signed(r.tor)}</td></tr>`).join("");
 }
 sel.addEventListener("change", showAcc);
-if (accProducts.length) showAcc();
 
 // --- graf ---
 const NS = "http://www.w3.org/2000/svg";
@@ -274,9 +359,148 @@ function draw() {
   });
   svg.addEventListener("mouseleave", () => { tip.style.display = "none"; cross.setAttribute("visibility", "hidden"); });
 }
-draw();
-addEventListener("resize", draw);
-matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);
+addEventListener("resize", () => { if (D) draw(); if (APP) drawHist(); });
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (D) draw(); if (APP) drawHist(); });
+
+// ---------- appläge ----------
+const $ = id => document.getElementById(id);
+let PRISER = { produkter: [], veckor: [] };
+
+function showMsg(text, err = false) {
+  const m = $("msg");
+  m.hidden = !text; m.textContent = text || ""; m.className = "msg" + (err ? " err" : "");
+}
+async function api(method, path, body, raw = false) {
+  const opt = { method, headers: {} };
+  if (body !== undefined) {
+    opt.body = raw ? body : JSON.stringify(body);
+    opt.headers["Content-Type"] = raw ? "application/octet-stream" : "application/json";
+  }
+  const r = await fetch(path, opt);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.fel || `Fel ${r.status}`);
+  return j;
+}
+async function busy(btn, label, fn) {
+  const old = btn.textContent;
+  btn.disabled = true; btn.textContent = label;
+  try { await fn(); } catch (e) { showMsg(e.message, true); }
+  finally { btn.disabled = false; if (btn.textContent === label) btn.textContent = old; }
+}
+function selectTab(name) {
+  document.querySelectorAll("#tabs button").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === name));
+  ["indikation", "pris", "historik"].forEach(t => $("tab-" + t).hidden = t !== name);
+  if (name === "historik") drawHist();
+  if (name === "indikation" && D) draw();
+}
+const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+function lastFriday() {
+  const d = new Date(); d.setDate(d.getDate() - ((d.getDay() + 2) % 7)); return iso(d);
+}
+const fmtPrice = v => v == null ? "" : String(v).replace(".", ",");
+
+function fillForm() {
+  const f = $("f-date").value;
+  const isFri = f && new Date(f + "T00:00:00").getDay() === 5;
+  const hint = $("f-date-hint");
+  hint.textContent = !f ? "" : isFri ? "" : "Datumet är ingen fredag – välj dagen Preems besked kom.";
+  hint.className = "hint" + (isFri ? "" : " err");
+  const week = PRISER.veckor.find(w => w.fredag === f);
+  $("f-fields").innerHTML = PRISER.produkter.map((p, i) => `<div><label for="p${i}">${p}</label>
+    <input class="price" id="p${i}" data-product="${p}" inputmode="decimal" autocomplete="off"
+      value="${week ? fmtPrice(week.priser[p]) : ""}" placeholder="kr/m³"></div>`).join("");
+  $("btn-save").textContent = week ? "Uppdatera veckan" : "Spara";
+}
+function renderHistory() {
+  const prods = PRISER.produkter;
+  $("hist-table").querySelector("thead").innerHTML =
+    `<tr><th>Besked</th>${prods.map(p => `<th>${p}</th>`).join("")}<th></th></tr>`;
+  $("hist-table").querySelector("tbody").innerHTML = PRISER.veckor.map(w => `<tr>
+    <td>${fmtDate(w.fredag)}${w.varning ? ` <span title="${w.varning}">⚠</span>` : ""}</td>
+    ${prods.map(p => `<td>${w.priser[p] == null ? '<span class="muted">–</span>' : m3(w.priser[p])}</td>`).join("")}
+    <td><button class="btn small" data-edit="${w.fredag}">Ändra</button>
+        <button class="btn small" data-del="${w.fredag}">Ta bort</button></td></tr>`).join("") ||
+    `<tr><td class="muted">Inga priser inlagda än – börja under Veckans pris.</td></tr>`;
+  const hs = $("hist-product"), keepP = hs.value;
+  hs.innerHTML = prods.map(p => `<option>${p}</option>`).join("");
+  if (prods.includes(keepP)) hs.value = keepP;
+  drawHist();
+}
+function drawHist() {
+  const host = $("hist-chart");
+  host.innerHTML = "";
+  const p = $("hist-product").value;
+  const pts = PRISER.veckor.filter(w => w.priser[p] != null).map(w => [day(w.fredag), w.priser[p]]).reverse();
+  if (pts.length < 2 || $("tab-historik").hidden) return;
+  const W = host.clientWidth, H = 260, m = { l: 56, r: 16, t: 12, b: 28 };
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `Veckopris ${p}` }, host);
+  const xs = [pts[0][0], pts[pts.length - 1][0]];
+  const vs = pts.map(q => q[1]); const lo = Math.min(...vs), hi = Math.max(...vs), pad = (hi - lo) * 0.1 || 100;
+  const ys = [lo - pad, hi + pad];
+  const X = t => m.l + (t - xs[0]) / (xs[1] - xs[0] || 1) * (W - m.l - m.r);
+  const Y = v => m.t + (ys[1] - v) / (ys[1] - ys[0]) * (H - m.t - m.b);
+  const step = niceStep(ys[1] - ys[0]);
+  for (let v = Math.ceil(ys[0] / step) * step; v <= ys[1]; v += step) {
+    el("line", { x1: m.l, x2: W - m.r, y1: Y(v), y2: Y(v), stroke: css("--grid") }, svg);
+    el("text", { x: m.l - 8, y: Y(v) + 4, "text-anchor": "end" }, svg).textContent = m3(v);
+  }
+  for (let d = new Date(new Date(xs[0]).getFullYear(), new Date(xs[0]).getMonth(), 1); d.getTime() <= xs[1]; d.setMonth(d.getMonth() + 1)) {
+    if (d.getTime() < xs[0]) continue;
+    el("text", { x: X(d.getTime()), y: H - 8, "text-anchor": "middle" }, svg).textContent = d.toLocaleDateString("sv-SE", { month: "short" });
+  }
+  el("path", { d: pts.map((q, i) => `${i ? "L" : "M"}${X(q[0])},${Y(q[1])}`).join(""), fill: "none",
+    stroke: css("--series-1"), "stroke-width": 2, "stroke-linejoin": "round" }, svg);
+  pts.forEach(q => el("circle", { cx: X(q[0]), cy: Y(q[1]), r: 4, fill: css("--series-1"), stroke: css("--surface-1"),
+    "stroke-width": 2 }, svg).appendChild(Object.assign(document.createElementNS(NS, "title"),
+    { textContent: `${fmtDate(new Date(q[0]).toISOString().slice(0, 10))}: ${m3(q[1])} kr/m³` })));
+}
+
+async function loadPriser() { PRISER = await api("GET", "/api/priser"); renderHistory(); fillForm(); }
+async function loadIndikation(force = false) {
+  D = await api(force ? "POST" : "GET", force ? "/api/uppdatera" : "/api/indikation");
+  renderIndikation();
+}
+
+if (APP) {
+  $("tabs").hidden = false; $("toolbar").hidden = false;
+  document.querySelectorAll("#tabs button").forEach(b => b.addEventListener("click", () => selectTab(b.dataset.tab)));
+  $("f-date").value = lastFriday();
+  $("f-date").addEventListener("change", fillForm);
+  $("hist-product").addEventListener("change", drawHist);
+  $("btn-update").addEventListener("click", e => busy(e.target, "Hämtar från Preem…", async () => {
+    await loadIndikation(true); showMsg("Indikationen är uppdaterad med Preems senaste priser.");
+  }));
+  $("btn-open").addEventListener("click", e => busy(e.target, "Öppnar…", () => api("POST", "/api/oppna-rapport")));
+  $("btn-upload").addEventListener("click", () => $("file-upload").click());
+  $("file-upload").addEventListener("change", e => busy($("btn-upload"), "Laddar upp…", async () => {
+    const f = e.target.files[0]; e.target.value = "";
+    if (!f) return;
+    D = await api("POST", "/api/preem-fil", await f.arrayBuffer(), true);
+    renderIndikation(); showMsg(`Prishistoriken från ${f.name} används nu.`);
+  }));
+  $("btn-save").addEventListener("click", e => busy(e.target, "Sparar…", async () => {
+    const priser = {};
+    document.querySelectorAll("#f-fields input").forEach(i => priser[i.dataset.product] = i.value);
+    PRISER = await api("POST", "/api/priser", { fredag: $("f-date").value, priser });
+    renderHistory(); fillForm();
+    await loadIndikation();
+    showMsg(`Sparat priserna för beskedet ${fmtDate($("f-date").value)} – indikationen är uppdaterad.`);
+  }));
+  $("hist-table").addEventListener("click", e => {
+    const ed = e.target.dataset.edit, del = e.target.dataset.del;
+    if (ed) { $("f-date").value = ed; fillForm(); selectTab("pris"); }
+    if (del && confirm(`Ta bort priserna för beskedet ${fmtDate(del)}?`)) busy(e.target, "…", async () => {
+      PRISER = await api("DELETE", "/api/priser/" + del);
+      renderHistory(); fillForm(); await loadIndikation();
+      showMsg(`Tog bort beskedet ${fmtDate(del)}.`);
+    });
+  });
+  showMsg("Hämtar Preems priser…");
+  loadPriser().catch(e => showMsg(e.message, true));
+  loadIndikation().then(() => showMsg("")).catch(e => showMsg(e.message, true));
+} else {
+  renderIndikation();
+}
 </script>
 </body>
 </html>

@@ -85,4 +85,9 @@ def test_http_host_check(server):
 
 def test_http_root_serves_app(server):
     status, body = _req(server, "/")
-    assert status == 200 and "const D = null" in body
+    assert status == 200 and "let D = null" in body
+
+
+def test_hidden_attribute_wins_over_flex():
+    """Den fristående rapporten döljer flikar/knappar med hidden – CSS display:flex får inte visa dem."""
+    assert "[hidden] { display: none !important; }" in prognos.TEMPLATE.read_text(encoding="utf-8")
