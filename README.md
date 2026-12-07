@@ -37,6 +37,10 @@ Om Preem ändrar sin webbplats och hämtningen slutar fungera: ladda ner prishis
 - **Fönstret säger "Hittade inte Python"** – installera Python (se ovan) och kryssa i "Add python.exe to PATH".
 - **"Kunde inte spara – stäng fredagspriser.csv i Excel"** – filen är öppen i ett annat program. Stäng den och
   spara igen.
+- **"CERTIFICATE_VERIFY_FAILED"** – jobbnätverket granskar krypterad trafik med ett eget certifikat. Appen
+  använder Windows certifikat och klarar det från version med `truststore` i `requirements.txt`; kör `git pull`
+  och starta om med `Starta.bat` (paketen installeras automatiskt). Kvarstår felet: ladda upp prishistoriken
+  för hand (se ovan) och be IT kontrollera att företagscertifikatet finns i Windows certifikatarkiv.
 - **Gul ruta "Kunde inte hämta från Preem"** – ingen internetanslutning eller Preems sida svarar inte. Appen visar
   då senast hämtade data; tryck **Uppdatera** senare, eller ladda upp prishistoriken för hand.
 - **Appen svarar inte** – stäng det svarta fönstret och dubbelklicka på `Starta.bat` igen.

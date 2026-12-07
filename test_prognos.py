@@ -338,3 +338,24 @@ def test_fetch_cached_falls_back_on_http_protocol_error(tmp_path, monkeypatch):
     monkeypatch.setattr(prognos, "_download_preem", lambda: (_ for _ in ()).throw(http.client.IncompleteRead(b"")))
     _, _, _, varning = prognos.fetch_preem_cached(today=date(2026, 12, 7))
     assert "Kunde inte hämta" in varning
+
+
+def test_downloads_use_windows_certificate_store(monkeypatch):
+    """Jobbnätverk med egna certifikat (SSL-inspektion) godkänns av Windows men inte av Pythons egen lista –
+    nedladdningen ska därför verifiera mot operativsystemets certifikat (truststore), aldrig stänga av kontrollen."""
+    import ssl
+    import truststore
+    seen = {}
+
+    class Resp:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return b"ok"
+
+    def fake_urlopen(req, timeout=None, context=None):
+        seen["context"] = context
+        return Resp()
+    monkeypatch.setattr(prognos.urllib.request, "urlopen", fake_urlopen)
+    assert prognos._get("https://example.com") == b"ok"
+    ctx = seen["context"]
+    assert isinstance(ctx, truststore.SSLContext) and ctx.verify_mode == ssl.CERT_REQUIRED

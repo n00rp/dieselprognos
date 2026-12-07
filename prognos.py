@@ -11,6 +11,7 @@ import http.client
 import io
 import json
 import re
+import ssl
 import sys
 import time
 import urllib.error
@@ -22,6 +23,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import truststore
 
 PREEM_PAGE = "https://www.preem.se/foretag/listpriser/"
 PREEM_XLS_RE = r"https://www\.datocms-assets\.com/[^\"']*prishistorik-listpriser[^\"']*\.xls"
@@ -58,11 +60,17 @@ DAILY_ON_PAGE = {"Preem Evolution Diesel": "Diesel", "Preem Evolution Bensin 95"
 VAT = 1.25
 
 
+def _ssl_context():
+    """Verifiera mot operativsystemets certifikat (Windows certifikatarkiv), inte Pythons egen lista.
+    Jobbnätverk med SSL-inspektion använder ett företagscertifikat som bara finns i Windows."""
+    return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+
+
 def _get(url, tries=4):
     req = urllib.request.Request(url, headers={"User-Agent": "dieselprognos/1.0"})
     for attempt in range(tries):
         try:
-            with urllib.request.urlopen(req, timeout=60) as r:
+            with urllib.request.urlopen(req, timeout=60, context=_ssl_context()) as r:
                 return r.read()
         except urllib.error.HTTPError as e:
             if e.code != 429 or attempt == tries - 1:
