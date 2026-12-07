@@ -371,7 +371,7 @@ function showMsg(text, err = false) {
   m.hidden = !text; m.textContent = text || ""; m.className = "msg" + (err ? " err" : "");
 }
 async function api(method, path, body, raw = false) {
-  const opt = { method, headers: {} };
+  const opt = { method, headers: { "X-Veckopris": "1" } };
   if (body !== undefined) {
     opt.body = raw ? body : JSON.stringify(body);
     opt.headers["Content-Type"] = raw ? "application/octet-stream" : "application/json";
@@ -483,16 +483,18 @@ if (APP) {
     document.querySelectorAll("#f-fields input").forEach(i => priser[i.dataset.product] = i.value);
     PRISER = await api("POST", "/api/priser", { fredag: $("f-date").value, priser });
     renderHistory(); fillForm();
-    await loadIndikation();
-    showMsg(`Sparat priserna för beskedet ${fmtDate($("f-date").value)} – indikationen är uppdaterad.`);
+    const saved = `Sparat priserna för beskedet ${fmtDate($("f-date").value)}`;
+    try { await loadIndikation(); showMsg(`${saved} – indikationen är uppdaterad.`); }
+    catch (err) { showMsg(`${saved}. Indikationen kunde inte räknas om: ${err.message}`, true); }
   }));
   $("hist-table").addEventListener("click", e => {
     const ed = e.target.dataset.edit, del = e.target.dataset.del;
     if (ed) { $("f-date").value = ed; fillForm(); selectTab("pris"); }
     if (del && confirm(`Ta bort priserna för beskedet ${fmtDate(del)}?`)) busy(e.target, "…", async () => {
       PRISER = await api("DELETE", "/api/priser/" + del);
-      renderHistory(); fillForm(); await loadIndikation();
-      showMsg(`Tog bort beskedet ${fmtDate(del)}.`);
+      renderHistory(); fillForm();
+      try { await loadIndikation(); showMsg(`Tog bort beskedet ${fmtDate(del)}.`); }
+      catch (err) { showMsg(`Tog bort beskedet ${fmtDate(del)}. Indikationen kunde inte räknas om: ${err.message}`, true); }
     });
   });
   showMsg("Hämtar Preems priser…");

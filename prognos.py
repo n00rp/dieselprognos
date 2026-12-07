@@ -7,6 +7,7 @@ listpriset över noteringsdagarna ger därför en indikation på nästa fredagsb
 Kör: python prognos.py [--preem lokal_fil.xls]   → output/rapport.html
 """
 import argparse
+import http.client
 import io
 import json
 import re
@@ -164,7 +165,7 @@ def fetch_preem_cached(force=False, today=None):
     try:
         xls, html = _download_preem()
         raw, bulk = apply_page(read_preem_xls(xls), html)
-    except (OSError, RuntimeError, ValueError) as e:  # URLError/HTTPError är OSError
+    except (OSError, RuntimeError, ValueError, http.client.HTTPException) as e:  # URLError/HTTPError är OSError
         if cached:
             return (*cached, f"Kunde inte hämta från Preem – visar data hämtad {cached[2]}. ({e})")
         raise RuntimeError(f"Kunde inte hämta från Preem och ingen sparad data finns ({e}).") from e
@@ -272,7 +273,11 @@ def save_company_prices(df, path=None):
     out.index = pd.DatetimeIndex(out.index).strftime("%Y-%m-%d")
     tmp = path.with_name(path.name + ".tmp")
     out.rename_axis("vecka_fran").to_csv(tmp, encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        os.replace(tmp, path)
+    except PermissionError:  # Windows: filen är öppen i Excel
+        tmp.unlink(missing_ok=True)
+        raise ValueError(f"Kunde inte spara – stäng {path.name} i Excel (eller annat program) och försök igen.") from None
 
 
 def migrate_company_file(path=None, today=None):

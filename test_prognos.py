@@ -328,3 +328,13 @@ def test_current_price_estimate_uses_model_not_bulk():
     assert abs(cur - (10000 + 1000 * 4 / 5)) < 1e-6  # 4 av 5 listdagar i perioden efter höjningen
     cur, est = prognos.current_price(company, "Diesel B0", pd.Timestamp("2026-11-30"), s)
     assert (cur, est) == (10000.0, False)
+
+
+def test_fetch_cached_falls_back_on_http_protocol_error(tmp_path, monkeypatch):
+    """Proxy/portal på jobbet kan ge http.client-fel som inte är OSError."""
+    import http.client
+    _fake_preem(monkeypatch, tmp_path)
+    prognos.fetch_preem_cached(today=date(2026, 12, 6))
+    monkeypatch.setattr(prognos, "_download_preem", lambda: (_ for _ in ()).throw(http.client.IncompleteRead(b"")))
+    _, _, _, varning = prognos.fetch_preem_cached(today=date(2026, 12, 7))
+    assert "Kunde inte hämta" in varning

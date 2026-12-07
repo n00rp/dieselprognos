@@ -101,3 +101,53 @@ def test_second_server_on_same_port_fails(the_app):
             app.make_server(port=first.server_port, the_app=the_app)
     finally:
         first.server_close()
+
+
+# ---------- rättningar efter slutgranskning ----------
+
+def _post(srv, path, body=b"{}", headers=None):
+    port = srv.server_port
+    h = {"Host": f"127.0.0.1:{port}", **(headers or {})}
+    r = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=body, headers=h, method="POST")
+    try:
+        with urllib.request.urlopen(r, timeout=30) as resp:
+            return resp.status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+def test_post_without_app_header_is_rejected(server, tmp_path):
+    """En annan webbsida kan skicka text/plain-POST utan förfrågan i förväg; bara appens egen sida sätter
+    X-Veckopris-huvudet (som tvingar fram en förfrågan webbläsaren nekar för andra sidor)."""
+    body = json.dumps({"fredag": "2026-12-04", "priser": {"Diesel B0": "10000"}}).encode()
+    assert _post(server, "/api/priser", body, {"Content-Type": "text/plain"}) == 403
+    assert not (tmp_path / "data" / "fredagspriser.csv").exists()
+    assert _post(server, "/api/priser", body, {"Content-Type": "application/json", "X-Veckopris": "1"}) == 200
+
+
+def test_save_succeeds_even_if_preem_cache_is_broken(the_app, monkeypatch):
+    def broken(force=False, today=None):
+        raise ValueError("Filen kunde inte läsas")
+    monkeypatch.setattr(prognos, "fetch_preem_cached", broken)
+    res = the_app.spara_vecka({"fredag": "2026-12-04", "priser": {"Diesel B0": "10000"}})
+    assert res["veckor"][0]["priser"]["Diesel B0"] == 10000
+
+
+def test_indication_refreshes_on_new_day(the_app, monkeypatch):
+    calls = []
+    monkeypatch.setattr(prognos, "fetch_preem_cached",
+                        lambda force=False, today=None: calls.append(today) or (_raw(), {}, f"{today} 08:00", None))
+    the_app.indikation()
+    the_app.indikation()
+    the_app.today = pd.Timestamp("2026-12-08")
+    ctx = the_app.indikation()
+    assert len(calls) == 2 and ctx["generated"] == "2026-12-08"
+
+
+def test_save_when_file_locked_by_excel(the_app, monkeypatch):
+    def locked(src, dst):
+        raise PermissionError(13, "Åtkomst nekad")
+    monkeypatch.setattr(prognos.os, "replace", locked)
+    with pytest.raises(ValueError, match="Excel"):
+        the_app.spara_vecka({"fredag": "2026-12-04", "priser": {"Diesel B0": "10000"}})
+    assert not list((prognos.DATA).glob("*.tmp"))

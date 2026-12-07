@@ -35,7 +35,7 @@ exit /b 0
 
 :nopython
 echo.
-echo Hittade inte Python. Installera Python 3.11 eller senare fran https://www.python.org/downloads/
+echo Hittade inte Python. Installera Python 3.12 eller senare fran https://www.python.org/downloads/
 echo och kryssa i "Add python.exe to PATH" under installationen. Starta sedan den har filen igen.
 pause
 exit /b 1

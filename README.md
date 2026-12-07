@@ -12,7 +12,7 @@ indikation, som blir skarpare för varje dag i veckan.
 
 ### Första gången
 
-1. Installera Python 3.11 eller senare från [python.org](https://www.python.org/downloads/). Kryssa i
+1. Installera Python 3.12 eller senare från [python.org](https://www.python.org/downloads/). Kryssa i
    **"Add python.exe to PATH"** i installationen.
 2. Hämta programmet: `git clone https://github.com/n00rp/dieselprognos.git`
 3. Dubbelklicka på **`Starta.bat`** i mappen. Första gången installeras det som behövs (en minut).
@@ -32,6 +32,18 @@ kvar så länge appen används (stäng det för att avsluta). Appen nås bara fr
 Om Preem ändrar sin webbplats och hämtningen slutar fungera: ladda ner prishistoriken (.xls) från
 [preem.se/foretag/listpriser](https://www.preem.se/foretag/listpriser/) och välj **Ladda upp prishistorik**.
 
+### Om något krånglar
+
+- **Fönstret säger "Hittade inte Python"** – installera Python (se ovan) och kryssa i "Add python.exe to PATH".
+- **"Kunde inte spara – stäng fredagspriser.csv i Excel"** – filen är öppen i ett annat program. Stäng den och
+  spara igen.
+- **Gul ruta "Kunde inte hämta från Preem"** – ingen internetanslutning eller Preems sida svarar inte. Appen visar
+  då senast hämtade data; tryck **Uppdatera** senare, eller ladda upp prishistoriken för hand.
+- **Appen svarar inte** – stäng det svarta fönstret och dubbelklicka på `Starta.bat` igen.
+- **Startar `Starta.bat` när appen redan är igång** öppnas bara webbläsaren.
+
+Appen kan stå igång hela dagen och över natten; indikationen hämtar nya priser automatiskt när datumet byts.
+
 ### Nya versioner
 
 Kör `git pull` i mappen och starta som vanligt. `Starta.bat` installerar om paket om det behövs.
@@ -41,7 +53,7 @@ data. Ta gärna en kopia av den ibland.
 
 ## För utvecklare
 
-Kommandoraden fungerar som tidigare (Python 3.11+):
+Kommandoraden fungerar som tidigare (Python 3.12+):
 
 ```bash
 python -m venv .venv

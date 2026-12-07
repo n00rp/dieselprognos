@@ -66,7 +66,7 @@ class App:
     def __init__(self, today=None):
         self.today = today
         self.lock = threading.RLock()  # spara → räkna om tar låset igen
-        self._raw = self._fetched = None
+        self._raw = self._fetched = self._day = None
         self._ctx = None
 
     def _today(self):
@@ -79,9 +79,10 @@ class App:
 
     def indikation(self, force=False):
         with self.lock:
-            if self._raw is None or force:
-                raw, _, hamtad, varning = prognos.fetch_preem_cached(force=force, today=self._today().date())
-                self._raw, self._fetched = raw, (hamtad, varning)
+            today = self._today().date()
+            if self._raw is None or force or self._day != today:  # appen kan stå igång över natten
+                raw, _, hamtad, varning = prognos.fetch_preem_cached(force=force, today=today)
+                self._raw, self._fetched, self._day = raw, (hamtad, varning), today
                 self._ctx = None
             if self._ctx is None:
                 self._recompute()
@@ -102,8 +103,8 @@ class App:
         try:
             self.indikation()  # hämtar Preem-data (dagscache) om det behövs
             self._recompute()  # och skriver om rapporten med de nya priserna
-        except RuntimeError:
-            pass  # ingen Preem-data alls: priset är ändå sparat
+        except Exception as e:  # ingen/trasig Preem-data: priset är ändå sparat
+            print(f"Varning: indikationen kunde inte räknas om ({e}).")
         return self.priser()
 
     def spara_vecka(self, body):
@@ -156,9 +157,11 @@ def make_server(port=PORT, the_app=None):
             self.end_headers()
             self.wfile.write(body)
 
-        def _allowed(self):
+        def _allowed(self, write=False):
             port = self.server.server_port
-            if self.headers.get("Host") in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            # Ändringar kräver X-Veckopris-huvudet: andra webbsidor kan skicka enkla POST till localhost men
+            # inte med egna huvuden utan en förfrågan i förväg (OPTIONS), som den här servern nekar.
+            if self.headers.get("Host") in (f"127.0.0.1:{port}", f"localhost:{port}") and                     (not write or self.headers.get("X-Veckopris") == "1"):
                 return True
             self._send(403, {"fel": "Appen kan bara användas från den här datorn."})
             return False
@@ -193,7 +196,7 @@ def make_server(port=PORT, the_app=None):
                 self._send(404, {"fel": "Okänd adress."})
 
         def do_POST(self):
-            if not self._allowed():
+            if not self._allowed(write=True):
                 return
             if self.path == "/api/uppdatera":
                 self._run(lambda: the_app.indikation(force=True))
@@ -207,7 +210,7 @@ def make_server(port=PORT, the_app=None):
                 self._send(404, {"fel": "Okänd adress."})
 
         def do_DELETE(self):
-            if not self._allowed():
+            if not self._allowed(write=True):
                 return
             if self.path.startswith("/api/priser/"):
                 self._run(lambda: the_app.ta_bort_vecka(self.path.rsplit("/", 1)[1]))
