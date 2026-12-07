@@ -14,8 +14,9 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import os
 import warnings
-from datetime import date, timedelta
+from datetime import date, datetime
 from pathlib import Path
 
 import numpy as np
@@ -29,6 +30,7 @@ OUTPUT = HERE / "output"
 DATA = HERE / "data"
 COMPANY_FILE = DATA / "fredagspriser.csv"
 BULK_FILE = DATA / "preem_bulk.csv"
+PREEM_CACHE = DATA / "preem_cache"
 
 SERIES = ["Diesel", "HVO100", "95 oktan", "98 oktan"]
 PRODUCTS = {  # produkt → daglig serie som följer samma notering
@@ -102,24 +104,89 @@ def parse_page(html):
     return daily, bulk
 
 
-def fetch_preem(path=None):
-    """Dagliga priser (xls + sidans dagspris) och bulkpriser från sidan."""
-    daily_now, bulk = {}, {}
-    if path is None:
-        html = _get(PREEM_PAGE).decode("utf-8", "replace")
-        m = re.search(PREEM_XLS_RE, html)
-        if not m:
-            raise SystemExit(f"Hittade ingen prishistorik-länk på {PREEM_PAGE}. "
-                             "Ladda ner filen manuellt och kör med --preem fil.xls")
-        path = io.BytesIO(_get(m.group(0)))
-        daily_now, bulk = parse_page(html)
-        if not daily_now:
-            print("Varning: kunde inte läsa dagens priser från Preems sida – använder bara prishistoriken.")
-    df = parse_preem(pd.read_excel(path, sheet_name=None, header=None))
+def read_preem_xls(data):
+    """Preems prishistorik (xls-bytes) → dagliga priser. ValueError om filen inte går att läsa."""
+    try:
+        return parse_preem(pd.read_excel(io.BytesIO(data), sheet_name=None, header=None))
+    except Exception as e:  # xlrd/pandas kastar många olika fel för fel filtyp
+        raise ValueError(f"Filen kunde inte läsas som Preems prishistorik ({e}).") from e
+
+
+def _download_preem():
+    """Hämtar listprissidan och prishistoriken → (xls-bytes, html)."""
+    html = _get(PREEM_PAGE).decode("utf-8", "replace")
+    m = re.search(PREEM_XLS_RE, html)
+    if not m:
+        raise RuntimeError(f"Hittade ingen prishistorik-länk på {PREEM_PAGE}.")
+    return _get(m.group(0)), html
+
+
+def apply_page(df, html):
+    """Lägger till dagens priser från listprissidan; returnerar (dagliga priser, bulkpriser)."""
+    daily_now, bulk = parse_page(html or "")
+    if html and not daily_now:
+        print("Varning: kunde inte läsa dagens priser från Preems sida – använder bara prishistoriken.")
+    df = df.copy()
     for series, (d, price) in daily_now.items():
         if d not in df.index or np.isnan(df.loc[d, series]):
             df.loc[d, series] = price
     return df.sort_index(), bulk
+
+
+def fetch_preem(path=None):
+    """Dagliga priser och bulkpriser – från lokal xls (path) eller direkt från Preem."""
+    if path is not None:
+        return read_preem_xls(Path(path).read_bytes()), {}
+    xls, html = _download_preem()
+    return apply_page(read_preem_xls(xls), html)
+
+
+def _cache_files():
+    return PREEM_CACHE / "preem.xls", PREEM_CACHE / "listpriser.html", PREEM_CACHE / "hamtad.txt"
+
+
+def _load_cache():
+    xls, html, stamp = _cache_files()
+    if not xls.exists():
+        return None
+    raw, bulk = apply_page(read_preem_xls(xls.read_bytes()), html.read_text(encoding="utf-8") if html.exists() else "")
+    return raw, bulk, stamp.read_text(encoding="utf-8").strip() if stamp.exists() else "okänt datum"
+
+
+def fetch_preem_cached(force=False, today=None):
+    """Preem-data med dagscache i data/preem_cache → (dagliga priser, bulk, hämtad, varning eller None).
+    Misslyckas hämtningen används senaste cache med varning; finns ingen cache → RuntimeError."""
+    today = today or date.today()
+    xls_f, html_f, stamp_f = _cache_files()
+    cached = _load_cache()
+    if cached and not force and cached[2].startswith(f"{today:%Y-%m-%d}"):
+        return (*cached, None)
+    try:
+        xls, html = _download_preem()
+        raw, bulk = apply_page(read_preem_xls(xls), html)
+    except (OSError, RuntimeError, ValueError) as e:  # URLError/HTTPError är OSError
+        if cached:
+            return (*cached, f"Kunde inte hämta från Preem – visar data hämtad {cached[2]}. ({e})")
+        raise RuntimeError(f"Kunde inte hämta från Preem och ingen sparad data finns ({e}).") from e
+    PREEM_CACHE.mkdir(parents=True, exist_ok=True)
+    xls_f.write_bytes(xls)
+    html_f.write_text(html, encoding="utf-8")
+    stamp = f"{today:%Y-%m-%d} {datetime.now():%H:%M}"
+    stamp_f.write_text(stamp, encoding="utf-8")
+    try:
+        append_bulk(bulk)
+    except OSError as e:
+        print(f"Varning: kunde inte spara bulkpriser ({e}).")
+    return raw, bulk, stamp, None
+
+
+def store_preem_upload(data):
+    """Manuellt nedladdad prishistorik ersätter cachen (om Preems sida slutat fungera)."""
+    read_preem_xls(data)  # ValueError om det inte är en prishistorik
+    xls_f, _, stamp_f = _cache_files()
+    PREEM_CACHE.mkdir(parents=True, exist_ok=True)
+    xls_f.write_bytes(data)
+    stamp_f.write_text(f"{datetime.now():%Y-%m-%d %H:%M} (uppladdad fil)", encoding="utf-8")
 
 
 def tax_dates(daily):
@@ -195,6 +262,39 @@ def load_company_prices(path=None, today=None):
         print(f"Varning: vecka_fran ska vara måndagen veckan priset gäller – kontrollera {', '.join(f'{d:%Y-%m-%d}' for d in not_monday)}")
     clean = df.apply(lambda c: c.str.replace(r"\s", "", regex=True).str.replace(",", "."))
     return clean.apply(pd.to_numeric, errors="coerce")
+
+
+def save_company_prices(df, path=None):
+    """Skriver fredagspriser i tabellformat via temporärfil, så att en krasch aldrig lämnar en halv fil."""
+    path = Path(path or COMPANY_FILE)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    out = df.sort_index().copy()
+    out.index = pd.DatetimeIndex(out.index).strftime("%Y-%m-%d")
+    tmp = path.with_name(path.name + ".tmp")
+    out.rename_axis("vecka_fran").to_csv(tmp, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def migrate_company_file(path=None, today=None):
+    """Textformat → tabellformat (original sparas som fredagspriser_original.txt); rader där vecka_fran
+    är en fredag (beskedets datum) flyttas till måndagen efter. True om filen ändrades."""
+    path = Path(path or COMPANY_FILE)
+    text = path.read_text(encoding="utf-8-sig") if path.exists() else ""
+    if not text.strip():
+        return False
+    df = load_company_prices(path, today=today)
+    if "vecka_fran" not in text.splitlines()[0]:
+        backup = path.with_name("fredagspriser_original.txt")
+        if not backup.exists():
+            backup.write_text(text, encoding="utf-8")
+        save_company_prices(df, path)
+        return True
+    fridays = df.index.day_of_week == 4
+    if not fridays.any():
+        return False
+    df.index = df.index.where(~fridays, df.index + pd.Timedelta(days=3))
+    save_company_prices(df[~df.index.duplicated(keep="last")], path)
+    return True
 
 
 def append_bulk(bulk, path=None):
@@ -323,21 +423,9 @@ def _dir_word(x):
     return "UPP" if x > DEADBAND else "NER" if x < -DEADBAND else "OFÖRÄNDRAT"
 
 
-def _bulk_change(since, until, row, path=None):
-    """Förändring i Preems bulkpris (kr/m³) mellan två veckor, om båda finns sparade."""
-    path = Path(path or BULK_FILE)
-    if not path.exists():
-        return None
-    b = pd.read_csv(path, parse_dates=["datum"])
-    b = b[b["rad"] == row].set_index("datum")["kr_m3"].sort_index()
-    if b.empty or b.index.min() > since:
-        return None
-    return float(b.asof(until) - b.asof(since))
-
-
-def current_price(company, product, week_start):
+def current_price(company, product, week_start, series, k=1, beta=1.0):
     """Företagets pris för veckan som börjar week_start: (pris, uppskattat?). Saknas veckan används senaste
-    ifyllda pris + förändringen i Preems bulkpris sedan dess."""
+    ifyllda pris + modellens (skatterensade) förändring för varje missat fredagsbesked sedan dess."""
     if company.empty or product not in company:
         return None, False
     s = company[product].dropna()
@@ -346,25 +434,16 @@ def current_price(company, product, week_start):
         return None, False
     if s.index[-1] == week_start:
         return float(s.iloc[-1]), False
-    change = _bulk_change(s.index[-1], week_start, BULK_FOR[product])
-    return float(s.iloc[-1] + (change or 0.0)), True
+    missed = pd.date_range(s.index[-1] + pd.Timedelta(days=4), week_start - pd.Timedelta(days=3), freq="W-FRI")
+    # ponytail: uppskattningen är lika osäker som indikationen; fyll i veckans pris för exakt nivå
+    change = sum(nowcast(series, F, F + WEEK, k, beta)[0] for F in missed)
+    return float(s.iloc[-1] + change), True
 
 
-def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--preem", help="lokal Preem prishistorik (.xls) i stället för nedladdning")
-    args = ap.parse_args(argv)
-    sys.stdout.reconfigure(encoding="utf-8")  # Windows-konsolen är cp1252 annars
-    warnings.filterwarnings("ignore", message=".*xlrd.*")
-
-    raw, bulk = fetch_preem(args.preem)
-    try:
-        append_bulk(bulk)
-    except OSError as e:
-        print(f"Varning: kunde inte spara bulkpriser ({e}).")
+def build_context(raw, company, today):
+    """All data rapporten behöver, för fredagsbeskedet efter `today`."""
     daily = remove_tax_jumps(raw)
-    company = load_company_prices()
-    today = pd.Timestamp(date.today())
+    today = pd.Timestamp(today).normalize()
     F = next_friday(today)
     week_start = F - pd.Timedelta(days=4)  # veckan som gäller nu började måndagen efter förra beskedet
 
@@ -377,7 +456,7 @@ def main(argv=None):
         delta, known = nowcast(daily[series], F, today, cal["k"], cal["beta"])
         blo, bhi = (cal["beta"] * x for x in bands[key][known])
         lo, hi = combine(min(blo, bhi), max(blo, bhi), cal["resid_lo"], cal["resid_hi"])
-        cur, estimated = current_price(company, product, week_start)
+        cur, estimated = current_price(company, product, week_start, daily[series], cal["k"], cal["beta"])
         products.append({"name": product, "series": series, "known": known, "current": cur,
                          "current_estimated": estimated, "delta": delta, "lo": delta + lo, "hi": delta + hi,
                          "dir": _dir_word(delta), "beta": cal["beta"], "k": cal["k"], "n": cal["n"]})
@@ -391,14 +470,6 @@ def main(argv=None):
                 l, h = combine(min(b_lo, b_hi), max(b_lo, b_hi), cal["resid_lo"], cal["resid_hi"])
                 hits.append(r[col] + l <= r["actual"] <= r[col] + h)
 
-    print(f"Indikation {today:%Y-%m-%d} för fredagsbeskedet {F:%Y-%m-%d} (kr/m³, utan moms och skatt)")
-    for p in products:
-        now = f"{p['current']:>8.0f}{'*' if p['current_estimated'] else ' '}" if p["current"] is not None else "       – "
-        print(f"  {p['name']:<18} nu {now}  väntad {p['delta']:+6.0f}  spann {p['lo']:+6.0f} till {p['hi']:+6.0f}"
-              f"  {p['dir']:<10} ({p['known']} av 5 dagar kända)")
-    if company.empty:
-        print(f"  (Inga fredagspriser i {COMPANY_FILE} – visar bara förändringar, okalibrerat.)")
-
     hist = raw["Diesel"].dropna()
     hist = hist[hist.index >= today - pd.Timedelta(days=120)]
     periods = []
@@ -407,7 +478,7 @@ def main(argv=None):
         m, _ = period_mean(raw["Diesel"], f, today, 1)
         periods.append({"friday": f"{f:%Y-%m-%d}", "start": f"{days[0]:%Y-%m-%d}", "end": f"{days[-1]:%Y-%m-%d}",
                         "mean": round(m / 1000 * VAT, 3), "partial": bool(days[-1] > hist.index.max())})
-    ctx = {
+    return {
         "generated": f"{today:%Y-%m-%d}",
         "friday": f"{F:%Y-%m-%d}",
         "known": products[0]["known"],
@@ -418,10 +489,42 @@ def main(argv=None):
         "history": [[f"{d:%Y-%m-%d}", round(float(v), 2)] for d, v in hist.items()],
         "periods": periods,
     }
-    OUTPUT.mkdir(exist_ok=True)
-    path = OUTPUT / "rapport.html"
+
+
+def print_summary(ctx):
+    print(f"Indikation {ctx['generated']} för fredagsbeskedet {ctx['friday']} (kr/m³, utan moms och skatt)")
+    for p in ctx["products"]:
+        now = f"{p['current']:>8.0f}{'*' if p['current_estimated'] else ' '}" if p["current"] is not None else "       – "
+        print(f"  {p['name']:<18} nu {now}  väntad {p['delta']:+6.0f}  spann {p['lo']:+6.0f} till {p['hi']:+6.0f}"
+              f"  {p['dir']:<10} ({p['known']} av 5 dagar kända)")
+    if not ctx["has_company"]:
+        print(f"  (Inga fredagspriser i {COMPANY_FILE} – visar bara förändringar, okalibrerat.)")
+
+
+def write_report(ctx, path=None):
+    path = Path(path or OUTPUT / "rapport.html")
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(render_report(ctx), encoding="utf-8")
-    print(f"\nRapport: {path}")
+    return path
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--preem", help="lokal Preem prishistorik (.xls) i stället för nedladdning")
+    args = ap.parse_args(argv)
+    sys.stdout.reconfigure(encoding="utf-8")  # Windows-konsolen är cp1252 annars
+    warnings.filterwarnings("ignore", message=".*xlrd.*")
+
+    if args.preem:
+        raw, _ = fetch_preem(args.preem)
+    else:
+        raw, _, hamtad, varning = fetch_preem_cached(force=True)
+        if varning:
+            print(f"Varning: {varning}")
+    migrate_company_file()
+    ctx = build_context(raw, load_company_prices(), date.today())
+    print_summary(ctx)
+    print(f"\nRapport: {write_report(ctx)}")
 
 
 if __name__ == "__main__":

@@ -1,3 +1,7 @@
+import urllib.error
+from pathlib import Path
+
+import pytest
 import json
 from datetime import date
 
@@ -220,3 +224,107 @@ def test_load_company_prices_text_blocks(tmp_path):
     # datum utan år som ligger efter idag hör till förra året
     p.write_text("19/12\nDiesel B0: 9000\n", encoding="utf-8")
     assert prognos.load_company_prices(p, today=date(2026, 11, 29)).index[0] == pd.Timestamp("2025-12-22")
+
+
+# ---------- Lokal app, Task 1: delbara delar ----------
+
+def _raw(years=2):
+    idx = pd.date_range("2025-01-01", periods=365 * years, freq="D")
+    rng = np.random.default_rng(5)
+    return pd.DataFrame({s: 15 + np.cumsum(rng.normal(0, 0.05, len(idx))) for s in prognos.SERIES}, index=idx)
+
+
+def test_build_context_keys():
+    ctx = prognos.build_context(_raw(), pd.DataFrame(), pd.Timestamp("2026-12-07"))
+    assert {"generated", "friday", "known", "has_company", "products", "accuracy", "coverage",
+            "history", "periods"} <= set(ctx)
+    assert [p["name"] for p in ctx["products"]] == list(prognos.PRODUCTS)
+
+
+def test_save_company_prices_roundtrip(tmp_path):
+    df = pd.DataFrame({"Diesel B0": [10000.5, np.nan]},
+                      index=pd.to_datetime(["2026-07-06", "2026-07-13"]).rename("vecka_fran"))
+    p = tmp_path / "f.csv"
+    prognos.save_company_prices(df, p)
+    back = prognos.load_company_prices(p)
+    assert back.loc["2026-07-06", "Diesel B0"] == 10000.5 and np.isnan(back.loc["2026-07-13", "Diesel B0"])
+
+
+def test_migrate_text_file(tmp_path):
+    p = tmp_path / "fredagspriser.csv"
+    p.write_text("03/07\nDiesel B0: 10000,00\n\n10/07\nDiesel B0: 10100,00\n", encoding="utf-8")
+    assert prognos.migrate_company_file(p, today=date(2026, 12, 7)) is True
+    assert (tmp_path / "fredagspriser_original.txt").exists()
+    df = prognos.load_company_prices(p)
+    assert list(df.index) == list(pd.to_datetime(["2026-07-06", "2026-07-13"]))
+    assert prognos.migrate_company_file(p) is False
+
+
+def test_migrate_moves_friday_rows(tmp_path):
+    p = tmp_path / "fredagspriser.csv"
+    p.write_text("vecka_fran,Diesel B0\n2026-07-03,10000\n2026-07-13,10100\n", encoding="utf-8")
+    assert prognos.migrate_company_file(p) is True
+    assert list(prognos.load_company_prices(p).index) == list(pd.to_datetime(["2026-07-06", "2026-07-13"]))
+
+
+def _fake_preem(monkeypatch, tmp_path, fail=False):
+    """Pekar om cachen och ersätter nedladdning/xls-läsning med syntetisk data."""
+    calls = []
+    monkeypatch.setattr(prognos, "PREEM_CACHE", tmp_path / "cache")
+    monkeypatch.setattr(prognos, "BULK_FILE", tmp_path / "bulk.csv")
+
+    def fake_download():
+        calls.append(1)
+        if fail:
+            raise urllib.error.URLError("offline")
+        return b"XLS", "<html></html>"
+
+    def fake_read(data):
+        if data != b"XLS":
+            raise ValueError("inte en prishistorik")
+        return _raw()
+    monkeypatch.setattr(prognos, "_download_preem", fake_download)
+    monkeypatch.setattr(prognos, "read_preem_xls", fake_read)
+    return calls
+
+
+def test_fetch_cached_uses_fresh_cache(tmp_path, monkeypatch):
+    calls = _fake_preem(monkeypatch, tmp_path)
+    raw, _, hamtad, varning = prognos.fetch_preem_cached(today=date(2026, 12, 7))
+    n = len(calls)
+    prognos.fetch_preem_cached(today=date(2026, 12, 7))
+    assert len(calls) == n and varning is None and not raw.empty and hamtad.startswith("2026-12-07")
+
+
+def test_fetch_cached_falls_back_on_error(tmp_path, monkeypatch):
+    _fake_preem(monkeypatch, tmp_path)
+    prognos.fetch_preem_cached(today=date(2026, 12, 6))
+    _fake_preem(monkeypatch, tmp_path, fail=True)
+    raw, _, _, varning = prognos.fetch_preem_cached(today=date(2026, 12, 7))
+    assert not raw.empty and "Kunde inte hämta" in varning
+
+
+def test_fetch_cached_without_cache_raises(tmp_path, monkeypatch):
+    _fake_preem(monkeypatch, tmp_path, fail=True)
+    with pytest.raises(RuntimeError):
+        prognos.fetch_preem_cached(today=date(2026, 12, 7))
+
+
+def test_store_preem_upload_rejects_garbage(tmp_path, monkeypatch):
+    monkeypatch.setattr(prognos, "PREEM_CACHE", tmp_path / "cache")
+    with pytest.raises(ValueError):
+        prognos.store_preem_upload(b"inte excel")
+
+
+def test_current_price_estimate_uses_model_not_bulk():
+    """Saknas veckans pris uppskattas det med modellens skatterensade förändring – inte bulkpriset
+    (som innehåller skatt och gav +1 747 kr/m³ vid skattehöjningen 2026-12-01)."""
+    idx = pd.date_range("2026-11-01", "2026-12-10")
+    s = pd.Series(20.0, idx)
+    s[s.index >= "2026-12-01"] = 21.25  # +1,25 kr/l inkl moms = +1 000 kr/m³ utan moms
+    company = pd.DataFrame({"Diesel B0": {pd.Timestamp("2026-11-30"): 10000.0}})
+    cur, est = prognos.current_price(company, "Diesel B0", pd.Timestamp("2026-12-07"), s)
+    assert est is True
+    assert abs(cur - (10000 + 1000 * 4 / 5)) < 1e-6  # 4 av 5 listdagar i perioden efter höjningen
+    cur, est = prognos.current_price(company, "Diesel B0", pd.Timestamp("2026-11-30"), s)
+    assert (cur, est) == (10000.0, False)
