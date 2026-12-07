@@ -91,3 +91,13 @@ def test_http_root_serves_app(server):
 def test_hidden_attribute_wins_over_flex():
     """Den fristående rapporten döljer flikar/knappar med hidden – CSS display:flex får inte visa dem."""
     assert "[hidden] { display: none !important; }" in prognos.TEMPLATE.read_text(encoding="utf-8")
+
+
+def test_second_server_on_same_port_fails(the_app):
+    """På Windows får två servrar annars samma port (SO_REUSEADDR) – andra starten ska bara öppna webbläsaren."""
+    first = app.make_server(port=0, the_app=the_app)
+    try:
+        with pytest.raises(OSError):
+            app.make_server(port=first.server_port, the_app=the_app)
+    finally:
+        first.server_close()

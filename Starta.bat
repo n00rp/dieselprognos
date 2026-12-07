@@ -10,14 +10,19 @@ if not exist ".venv\Scripts\python.exe" (
 )
 
 rem Installera paketen igen bara när requirements.txt har ändrats.
-for /f "skip=1 delims=" %%h in ('certutil -hashfile requirements.txt SHA256 ^| findstr /v ":"') do (
+set "REQHASH="
+for /f "delims=" %%h in ('certutil -hashfile requirements.txt SHA256 ^| findstr /v ":"') do (
     set "REQHASH=%%h"
     goto :gothash
 )
 :gothash
 set "OLDHASH="
 if exist ".venv\req.sha256" set /p OLDHASH=<".venv\req.sha256"
-if not "%REQHASH%"=="%OLDHASH%" (
+set "INSTALL="
+if not exist ".venv\req.sha256" set "INSTALL=1"
+if "%REQHASH%"=="" set "INSTALL=1"
+if not "%REQHASH%"=="%OLDHASH%" set "INSTALL=1"
+if defined INSTALL (
     echo Installerar paket...
     ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -q -r requirements.txt
     if errorlevel 1 goto :fail

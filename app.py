@@ -6,6 +6,7 @@ den egna datorn. Priserna sparas i data/ och följer aldrig med till git.
 import json
 import math
 import os
+import socket
 import sys
 import threading
 import warnings
@@ -213,7 +214,18 @@ def make_server(port=PORT, the_app=None):
             else:
                 self._send(404, {"fel": "Okänd adress."})
 
-    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    return ExclusiveServer(("127.0.0.1", port), Handler)
+
+
+class ExclusiveServer(ThreadingHTTPServer):
+    """Porten får bara ha en server: annars startar en andra Starta.bat en app till bredvid den första."""
+    allow_reuse_address = False
+    daemon_threads = True
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):  # Windows
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
 
 def main():
