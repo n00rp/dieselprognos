@@ -67,12 +67,18 @@ class App:
         self.today = today
         self.lock = threading.RLock()  # spara → räkna om tar låset igen
         self._raw = self._fetched = self._day = None
-        self._ctx = None
+        self._ctx = self._file_stamp = None
 
     def _today(self):
         return pd.Timestamp(self.today or date.today())
 
+    @staticmethod
+    def _stamp():
+        f = prognos.COMPANY_FILE
+        return f.stat().st_mtime_ns if f.exists() else None
+
     def _recompute(self):
+        self._file_stamp = self._stamp()
         ctx = prognos.build_context(self._raw, prognos.load_company_prices(), self._today())
         prognos.write_report(ctx)
         self._ctx = {**ctx, "hamtad": self._fetched[0], "varning": self._fetched[1], "app": True}
@@ -84,7 +90,7 @@ class App:
                 raw, _, hamtad, varning = prognos.fetch_preem_cached(force=force, today=today)
                 self._raw, self._fetched, self._day = raw, (hamtad, varning), today
                 self._ctx = None
-            if self._ctx is None:
+            if self._ctx is None or self._file_stamp != self._stamp():  # filen kan bytas ut för hand
                 self._recompute()
             return self._ctx
 
@@ -97,7 +103,7 @@ class App:
                           "priser": {p: (None if p not in row or pd.isna(row[p]) else float(row[p]))
                                      for p in prognos.PRODUCTS},
                           "varning": None if v.day_of_week == 0 else "vecka_fran är inte en måndag"})
-        return {"produkter": list(prognos.PRODUCTS), "veckor": weeks}
+        return {"produkter": list(prognos.PRODUCTS), "veckor": weeks, "fil": str(prognos.COMPANY_FILE)}
 
     def _after_change(self):
         try:

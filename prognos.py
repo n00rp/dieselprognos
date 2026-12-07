@@ -252,17 +252,28 @@ def _parse_text_blocks(text, today):
     return df.reindex(columns=[c for c in PRODUCTS if c in df.columns]).rename_axis("vecka_fran")
 
 
+def _read_text(path):
+    """Text från fil i UTF-8 eller – om den sparats i svenskt Excel – Windows-1252."""
+    if not path.exists():
+        return ""
+    data = path.read_bytes()
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode("cp1252")
+
+
 def load_company_prices(path=None, today=None):
     """Företagets fredagspriser (kr/m³): index = vecka_fran (måndag), en kolumn per produkt.
     Läser antingen CSV enligt fredagspriser_mall.csv eller fritt textformat ('03/07' + 'Diesel B0: 10000,00')."""
     path = Path(path or COMPANY_FILE)
-    text = path.read_text(encoding="utf-8-sig") if path.exists() else ""
+    text = _read_text(path)
     if not text.strip():
         return pd.DataFrame()
     if "vecka_fran" not in text.splitlines()[0]:
         return _parse_text_blocks(text, today or date.today())
     # sep=None gissar avgränsare: svenskt Excel sparar med ';' och decimalkomma
-    df = pd.read_csv(path, sep=None, engine="python", dtype=str, encoding="utf-8-sig")
+    df = pd.read_csv(io.StringIO(text), sep=None, engine="python", dtype=str)
     df.columns = [c.strip() for c in df.columns]
     df["vecka_fran"] = pd.to_datetime(df["vecka_fran"].str.strip())
     df = df.drop_duplicates("vecka_fran", keep="last").set_index("vecka_fran").sort_index()
@@ -292,7 +303,7 @@ def migrate_company_file(path=None, today=None):
     """Textformat → tabellformat (original sparas som fredagspriser_original.txt); rader där vecka_fran
     är en fredag (beskedets datum) flyttas till måndagen efter. True om filen ändrades."""
     path = Path(path or COMPANY_FILE)
-    text = path.read_text(encoding="utf-8-sig") if path.exists() else ""
+    text = _read_text(path)
     if not text.strip():
         return False
     df = load_company_prices(path, today=today)

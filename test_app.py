@@ -151,3 +151,12 @@ def test_save_when_file_locked_by_excel(the_app, monkeypatch):
     with pytest.raises(ValueError, match="Excel"):
         the_app.spara_vecka({"fredag": "2026-12-04", "priser": {"Diesel B0": "10000"}})
     assert not list((prognos.DATA).glob("*.tmp"))
+
+
+def test_indication_rereads_price_file_replaced_outside_app(the_app):
+    """Filen kan bytas ut för hand (t.ex. från mail) medan appen körs – indikationen ska då läsa om den."""
+    assert the_app.indikation()["has_company"] is False
+    prognos.save_company_prices(pd.DataFrame({"Diesel B0": [10000.0]},
+                                             index=pd.DatetimeIndex(["2026-11-30"])))
+    assert the_app.indikation()["has_company"] is True
+    assert the_app.priser()["fil"].endswith("fredagspriser.csv")

@@ -359,3 +359,11 @@ def test_downloads_use_windows_certificate_store(monkeypatch):
     assert prognos._get("https://example.com") == b"ok"
     ctx = seen["context"]
     assert isinstance(ctx, truststore.SSLContext) and ctx.verify_mode == ssl.CERT_REQUIRED
+
+
+def test_load_company_prices_excel_ansi(tmp_path):
+    """Svenskt Excel sparar 'CSV (semikolonavgränsad)' i Windows-1252, inte UTF-8 – 'ä' får inte krascha."""
+    p = tmp_path / "f.csv"
+    p.write_bytes("vecka_fran;Diesel B0;Diesel B0 färgad\n2026-07-06;10000;9900\n".encode("cp1252"))
+    df = prognos.load_company_prices(p)
+    assert df.loc["2026-07-06", "Diesel B0 färgad"] == 9900

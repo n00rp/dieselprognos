@@ -388,6 +388,7 @@ async function busy(btn, label, fn) {
   finally { btn.disabled = false; if (btn.textContent === label) btn.textContent = old; }
 }
 function selectTab(name) {
+  if (name !== "indikation") loadPriser().catch(e => showMsg(e.message, true));  // filen kan ha bytts ut
   document.querySelectorAll("#tabs button").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === name));
   ["indikation", "pris", "historik"].forEach(t => $("tab-" + t).hidden = t !== name);
   if (name === "historik") drawHist();
@@ -420,7 +421,8 @@ function renderHistory() {
     ${prods.map(p => `<td>${w.priser[p] == null ? '<span class="muted">–</span>' : m3(w.priser[p])}</td>`).join("")}
     <td><button class="btn small" data-edit="${w.fredag}">Ändra</button>
         <button class="btn small" data-del="${w.fredag}">Ta bort</button></td></tr>`).join("") ||
-    `<tr><td class="muted">Inga priser inlagda än – börja under Veckans pris.</td></tr>`;
+    `<tr><td class="muted" colspan="${prods.length + 2}">Inga priser hittades i <code>${PRISER.fil || "data\\fredagspriser.csv"}</code>.
+      Lägg in priser under Veckans pris, eller lägg en fil med det namnet där och tryck Uppdatera.</td></tr>`;
   const hs = $("hist-product"), keepP = hs.value;
   hs.innerHTML = prods.map(p => `<option>${p}</option>`).join("");
   if (prods.includes(keepP)) hs.value = keepP;
@@ -468,7 +470,8 @@ if (APP) {
   $("f-date").addEventListener("change", fillForm);
   $("hist-product").addEventListener("change", drawHist);
   $("btn-update").addEventListener("click", e => busy(e.target, "Hämtar från Preem…", async () => {
-    await loadIndikation(true); showMsg("Indikationen är uppdaterad med Preems senaste priser.");
+    await loadIndikation(true); await loadPriser();
+    showMsg("Indikationen är uppdaterad med Preems senaste priser.");
   }));
   $("btn-open").addEventListener("click", e => busy(e.target, "Öppnar…", () => api("POST", "/api/oppna-rapport")));
   $("btn-upload").addEventListener("click", () => $("file-upload").click());
